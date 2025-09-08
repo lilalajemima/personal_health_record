@@ -11,7 +11,6 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 - Emergency Information: Critical health details for emergency situations
 - PDF Export: Generate printable reports for doctors or emergency use
 - Reminders: Set alerts for medications, appointments, and boosters
-- AI Recommendations: Get personalized health screening suggestions based on profile
 
 ## Technology Stack 
 - Backend
@@ -19,7 +18,6 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
  MongoDB (with PyMongo) for database
  Passlib for secure password hashing
  ReportLab for PDF generation
- Google Gemini API for AI recommendations
 
 - Frontend
  HTML, CSS, JavaScript
@@ -53,7 +51,6 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 4. Create a .env file in the root directory( whereby the app.py is ) with your configuration 
  SECRET_KEY=your flask secret key
  MONGO_URI= your connection string 
- GEMINI_API_KEY=your google gemini api key
 
 5. Run the application to get your web link with:
  python app.py
@@ -64,11 +61,6 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 2. File Upload Problems: Verify that the  UPLOAD_FOLDER exists and has write permissions and Check file size and allowed extensions
 
 3. Environment Variables Not Loading: Ensure that the  .env file is in the root directory and restart Flask after making changes to .env
-
-4. AI Recommendation Failures: Verify Gemini API key is valid Check user profile has age and gender filled. Refer to Google's documentation concerning Gemini Implementation
-
-## Challenges
-- The AI-powered health recommendation feature is currently experiencing technical issues due to limitations with the Google Gemini API's free tier. While the feature remains accessible in the interface, it frequently returns errors or incomplete suggestions because of strict daily request quotas and response size restrictions.
 
 ## User guide and Deployed Solution 
 1. Registration: Create an account with your email and basic information

@@ -14,12 +14,6 @@ from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
 from dotenv import load_dotenv
-import json
-import google.generativeai as genai
-from pydantic import BaseModel
-from typing import List, Optional
-from enum import Enum
-from datetime import datetime
 
 # Load environment variables
 load_dotenv()
@@ -156,25 +150,6 @@ class MedicalHistoryService:
             "_id": ObjectId(entry_id),
             "user_id": ObjectId(user_id)
         })
-
-class RecommendationPriority(str, Enum):
-    HIGH = "high"
-    MEDIUM = "medium"
-    LOW = "low"
-
-class RecommendationCategory(str, Enum):
-    SCREENING = "screening"
-    BLOOD_TEST = "blood_test"
-    IMAGING = "imaging"
-    PHYSICAL = "physical"
-    VACCINE = "vaccine"
-
-class HealthRecommendation(BaseModel):
-    name: str
-    description: str
-    frequency: str
-    category: RecommendationCategory
-    priority: RecommendationPriority
 
 class MedicationService:
     @staticmethod
@@ -888,19 +863,7 @@ def lab_reports_list():
     user_id = session['user']['_id']
     reports = LabReportService.get_all(user_id)
     
-    user = UserService.get_by_id(user_id)
-    suggestions = []
-    
-    if user.get('age') and user.get('gender'):
-        try:
-            model = genai.GenerativeModel('gemini-pro')
-            prompt = f"Suggest health tests for {user['age']} year old {user['gender']}"
-            response = model.generate_content(prompt)
-            suggestions = json.loads(response.text).get('suggestions', [])
-        except Exception as e:
-            print(f"AI suggestion error: {e}")
-    
-    return render_template('lab_reports/list.html', reports=reports, suggestions=suggestions)
+    return render_template('lab_reports/list.html', reports=reports)
 
 @app.route('/lab-reports/create', methods=['GET', 'POST'])
 @login_required
@@ -1677,76 +1640,6 @@ def view_medication_attachment(med_id):
             as_attachment=True,
             download_name=os.path.basename(medication['attachment'])
         )
-
-@app.route('/api/health-recommendations')
-@login_required
-def api_health_recommendations():
-    user_id = session['user']['_id']
-    user = UserService.get_by_id(user_id)
-    
-    if not user.get('age') or not user.get('gender'):
-        return jsonify({
-            'success': False, 
-            'error': 'Please complete your profile to get recommendations'
-        })
-    
-    try:
-        genai.configure(api_key=os.getenv('GEMINI_API_KEY'))
-        model = genai.GenerativeModel('gemini-1.5-pro-latest')
-        
-        prompt = f"""
-        As a medical expert, suggest personalized health screening tests for:
-        - Age: {user['age']}
-        - Gender: {user.get('gender', 'unknown')}
-        - Weight: {user.get('weight', 'unknown')} kg
-        
-        For each recommendation, provide:
-        - Clear test name
-        - Brief medical justification
-        - Recommended frequency
-        - Appropriate category (from: {[e.value for e in RecommendationCategory]})
-        - Priority level (high/medium/low)
-        """
-        
-        response = model.generate_content(
-            prompt,
-            generation_config={
-                "response_mime_type": "application/json",
-                "response_schema": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "name": {"type": "string"},
-                            "description": {"type": "string"},
-                            "frequency": {"type": "string"},
-                            "category": {"type": "string", "enum": [e.value for e in RecommendationCategory]},
-                            "priority": {"type": "string", "enum": [e.value for e in RecommendationPriority]}
-                        },
-                        "required": ["name", "description", "frequency", "category", "priority"]
-                    }
-                }
-            }
-        )
-        
-        try:
-            recommendations = [HealthRecommendation(**rec) for rec in response.parsed]
-            return jsonify({
-                'success': True,
-                'recommendations': [rec.dict() for rec in recommendations]
-            })
-        except Exception as e:
-            return jsonify({
-                'success': False,
-                'error': f'Failed to parse recommendations: {str(e)}',
-                'raw_response': response.text
-            })
-            
-    except Exception as e:
-        return jsonify({
-            'success': False, 
-            'error': str(e)
-        })
 
 @app.route('/emergency-notes/delete-file', methods=['POST'])
 @login_required
