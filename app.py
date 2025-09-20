@@ -52,7 +52,6 @@ col_medications = db.medications
 col_vaccines = db.vaccines
 col_lab_reports = db.lab_reports
 col_emergency_notes = db.emergency_notes
-col_family_members = db.family_members
 col_reminders = db.reminders
 
 # Helper functions
@@ -1030,21 +1029,6 @@ def api_emergency_notes():
             'allergies': notes.get('allergies') if notes else None,
             'emergency_contacts': notes.get('emergency_contacts') if notes else None
         }
-    })
-
-@app.route('/api/family-members', methods=['GET'])
-@login_required
-def api_family_members():
-    user_id = session['user']['_id']
-    members = FamilyMemberService.get_all(user_id)
-    return jsonify({
-        'success': True,
-        'data': [{
-            '_id': str(m['_id']),
-            'name': m['name'],
-            'relation': m['relation'],
-            'access_level': m['access_level']
-        } for m in members]
     })
 
 @app.route('/api/reminders', methods=['GET'])
