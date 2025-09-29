@@ -51,6 +51,7 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 4. Create a .env file in the root directory( whereby the app.py is ) with your configuration 
  SECRET_KEY=your flask secret key
  MONGO_URI= your connection string 
+ FLASK_DEBUG=1 (only on your own machine, leave it out in production)
 
 5. Run the application to get your web link with:
  python app.py

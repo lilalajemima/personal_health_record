@@ -18,9 +18,11 @@ from dotenv import load_dotenv
 # Load environment variables
 load_dotenv()
 
+DEBUG = os.getenv('FLASK_DEBUG') == '1'
+
 # Initialize Flask app
 app = Flask(__name__)
-app.secret_key = os.getenv('SECRET_KEY', b'\xcc^\x91\xea\x17-\xd0W\x03\xa7\xf8J0\xac8\xc5')
+app.secret_key = os.environ['SECRET_KEY']
 
 class MongoJSONProvider(DefaultJSONProvider):
     def default(self, o):
@@ -1707,4 +1709,4 @@ def export_emergency_info():
     )
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    app.run(debug=DEBUG)
