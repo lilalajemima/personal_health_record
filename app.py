@@ -41,10 +41,7 @@ app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 # Database setup
-client = MongoClient(
-    os.getenv("MONGO_URI"),
-    tlsAllowInvalidCertificates=True  
-)
+client = MongoClient(os.getenv("MONGO_URI"))
 db = client.kobatela
 
 # Collections
