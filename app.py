@@ -23,6 +23,12 @@ DEBUG = os.getenv('FLASK_DEBUG') == '1'
 # Initialize Flask app
 app = Flask(__name__)
 app.secret_key = os.environ['SECRET_KEY']
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=not DEBUG,
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+)
 
 class MongoJSONProvider(DefaultJSONProvider):
     def default(self, o):
@@ -214,10 +220,10 @@ class MedicationService:
 
 class User:
     def start_session(self, user):
-        user['_id'] = str(user['_id'])
-        del user['password']
+        session.clear()
+        session.permanent = True
         session['logged_in'] = True
-        session['user'] = user
+        session['user'] = session_user(user)
         return redirect(url_for('dashboard'))
 
     def signup(self):
@@ -260,6 +266,13 @@ class User:
         return redirect(url_for('login'))
 
 user_manager = User()
+
+def session_user(user):
+    return {
+        "_id": str(user['_id']),
+        "name": user.get('name', ""),
+        "avatar_url": user.get('avatar_url', "")
+    }
 
 ##################################################################################################################################################################################################################################
 @app.context_processor
@@ -375,7 +388,7 @@ def profile():
                 return redirect(url_for('profile'))
         
         UserService.update(user_id, updates)
-        session['user'] = UserService.get_by_id(user_id)
+        session['user'] = session_user(UserService.get_by_id(user_id))
         flash("Profile updated successfully", "success")
         return redirect(url_for('profile'))
     
