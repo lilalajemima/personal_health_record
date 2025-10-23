@@ -45,6 +45,7 @@
                                 </a>
                             </div>
                             <form method="POST" action="{{ url_for('emergency_notes_delete_file') }}">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                 <input type="hidden" name="filename" value="{{ file }}">
                                 <button type="submit" class="btn btn-sm btn-outline-danger">
                                     <i class="fas fa-trash"></i>
@@ -102,6 +103,7 @@
             <div class="card-body">
                 {% if notes %}
                 <form method="POST" action="{{ url_for('emergency_notes_share') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <div class="mb-3">
                         <label class="form-label">Email Address</label>
                         <input type="email" class="form-control" name="email" placeholder="Recipient's email" required>
@@ -146,6 +148,7 @@
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <form method="POST" enctype="multipart/form-data" action="{{ url_for('emergency_notes') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="modal-body">
                     <div class="row mb-3">
                         <div class="col-md-4">

@@ -61,6 +61,7 @@
                                 </a>
                                 <form method="POST" action="{{ url_for('lab_reports_delete', report_id=report._id) }}"
                                     class="d-inline">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                     <button type="submit" class="btn btn-outline-danger"
                                         onclick="return confirm('Are you sure you want to delete this lab report?')"
                                         title="Delete">

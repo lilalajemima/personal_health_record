@@ -17,6 +17,7 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
  Python/Flask
  MongoDB (with PyMongo) for database
  Passlib for secure password hashing
+ Flask-WTF for CSRF protection
  ReportLab for PDF generation
 
 - Frontend

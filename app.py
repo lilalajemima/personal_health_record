@@ -5,6 +5,7 @@ from passlib.hash import pbkdf2_sha256
 import uuid
 import os
 from werkzeug.utils import secure_filename
+from flask_wtf.csrf import CSRFProtect
 from datetime import datetime, timedelta
 from flask.json.provider import DefaultJSONProvider
 from bson import ObjectId
@@ -29,6 +30,7 @@ app.config.update(
     SESSION_COOKIE_SECURE=not DEBUG,
     PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
 )
+csrf = CSRFProtect(app)
 
 class MongoJSONProvider(DefaultJSONProvider):
     def default(self, o):
