@@ -29,6 +29,7 @@ app.config.update(
     SESSION_COOKIE_SAMESITE='Lax',
     SESSION_COOKIE_SECURE=not DEBUG,
     PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+    MAX_CONTENT_LENGTH=10 * 1024 * 1024,
 )
 csrf = CSRFProtect(app)
 
@@ -43,7 +44,7 @@ class MongoJSONProvider(DefaultJSONProvider):
 app.json = MongoJSONProvider(app)
 
 # Configure file uploads
-UPLOAD_FOLDER = 'static/uploads'
+UPLOAD_FOLDER = os.getenv('UPLOAD_FOLDER', os.path.join(app.root_path, 'uploads'))
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'pdf'}
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -65,6 +66,21 @@ col_reminders = db.reminders
 def allowed_file(filename):
     return '.' in filename and \
            filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+def save_upload(file, folder):
+    ext = file.filename.rsplit('.', 1)[1].lower()
+    filename = f"{uuid.uuid4().hex}.{ext}"
+    directory = os.path.join(app.config['UPLOAD_FOLDER'], folder)
+    os.makedirs(directory, exist_ok=True)
+    file.save(os.path.join(directory, filename))
+    return filename
+
+def delete_upload(folder, filename):
+    if not filename:
+        return
+    filepath = os.path.join(app.config['UPLOAD_FOLDER'], folder, secure_filename(filename))
+    if os.path.exists(filepath):
+        os.remove(filepath)
 
 def login_required(f):
     @wraps(f)
@@ -125,7 +141,7 @@ class MedicalHistoryService:
         return col_medical_history.insert_one(entry)
     
     @staticmethod
-    def update(entry_id, user_id, data):
+    def update(entry_id, user_id, data, filename=None):
         updates = {
             "type": data.get('type'),
             "details": data.get('details'),
@@ -133,6 +149,8 @@ class MedicalHistoryService:
             "notes": data.get('notes'),
             "updated_at": datetime.utcnow()
         }
+        if filename is not None:
+            updates['filename'] = filename
         return col_medical_history.update_one(
             {"_id": ObjectId(entry_id),
             "user_id": ObjectId(user_id)},
@@ -146,11 +164,8 @@ class MedicalHistoryService:
             "_id": ObjectId(entry_id),
             "user_id": ObjectId(user_id)
         })
-    
-        if entry and entry.get('filename'):
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', entry['filename'])
-            if os.path.exists(filepath):
-                os.remove(filepath)
+        if entry:
+            delete_upload('medical_history', entry.get('filename'))
     
         return col_medical_history.delete_one({
             "_id": ObjectId(entry_id),
@@ -209,12 +224,9 @@ class MedicationService:
             "_id": ObjectId(med_id),
             "user_id": ObjectId(user_id)
         })
-        
-        if medication and medication.get('attachment'):
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medications', medication['attachment'])
-            if os.path.exists(filepath):
-                os.remove(filepath)
-        
+        if medication:
+            delete_upload('medications', medication.get('attachment'))
+
         return col_medications.delete_one({
             "_id": ObjectId(med_id),
             "user_id": ObjectId(user_id)
@@ -376,11 +388,10 @@ def profile():
         if 'avatar' in request.files:
             file = request.files['avatar']
             if file and allowed_file(file.filename):
-                filename = secure_filename(f"{user_id}_{file.filename}")
-                filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'avatars', filename)
-                os.makedirs(os.path.dirname(filepath), exist_ok=True)
-                file.save(filepath)
-                updates['avatar_url'] = f"/static/uploads/avatars/{filename}"
+                delete_upload('avatars', user.get('avatar'))
+                filename = save_upload(file, 'avatars')
+                updates['avatar'] = filename
+                updates['avatar_url'] = url_for('avatar', v=filename[:8])
         
         if request.form.get('current_password') and request.form.get('new_password'):
             if pbkdf2_sha256.verify(request.form.get('current_password'), user['password']):
@@ -395,6 +406,18 @@ def profile():
         return redirect(url_for('profile'))
     
     return render_template('profile.html', user=user)
+
+@app.route('/avatar')
+@login_required
+def avatar():
+    user = UserService.get_by_id(session['user']['_id'])
+    filename = user.get('avatar') if user else None
+    if not filename:
+        return redirect(url_for('static', filename='images/default-avatar.png'))
+    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'avatars', secure_filename(filename))
+    if not os.path.exists(filepath):
+        return redirect(url_for('static', filename='images/default-avatar.png'))
+    return send_file(filepath)
 
 # Medical History Routes
 @app.route('/medical-history')
@@ -413,10 +436,7 @@ def medical_history_create():
         filename = None
         
         if file and allowed_file(file.filename):
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            # Create medical_history subfolder if it doesn't exist
-            os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history'), exist_ok=True)
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', filename))
+            filename = save_upload(file, 'medical_history')
         
         try:
             MedicalHistoryService.create(user_id, request.form, filename)
@@ -439,28 +459,12 @@ def medical_history_edit(entry_id):
     
     if request.method == 'POST':
         file = request.files.get('attachment')
-        filename = entry.get('filename')
-        
-        if file and allowed_file(file.filename):
-            
-            if filename:
-                old_filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', filename)
-                if os.path.exists(old_filepath):
-                    os.remove(old_filepath)
-            
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history'), exist_ok=True)
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', filename))
+        new_filename = save_upload(file, 'medical_history') if file and allowed_file(file.filename) else None
         
         try:
-            MedicalHistoryService.update(entry_id, user_id, request.form)
-            
-            if file and allowed_file(file.filename):
-                col_medical_history.update_one(
-                    {"_id": ObjectId(entry_id)},
-                    {"$set": {"filename": filename}}
-                )
-            
+            MedicalHistoryService.update(entry_id, user_id, request.form, new_filename)
+            if new_filename:
+                delete_upload('medical_history', entry.get('filename'))
             flash('Entry updated successfully', 'success')
             return redirect(url_for('medical_history_list'))
         except Exception as e:
@@ -498,10 +502,7 @@ def medications_create():
         filename = None
         
         if file and allowed_file(file.filename):
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            # Create medications subfolder if it doesn't exist
-            os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'medications'), exist_ok=True)
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'medications', filename))
+            filename = save_upload(file, 'medications')
         
         try:
             MedicationService.create(user_id, request.form, filename)
@@ -524,22 +525,12 @@ def medications_edit(med_id):
     
     if request.method == 'POST':
         file = request.files.get('attachment')
-        filename = medication.get('attachment')
-        
-        if file and allowed_file(file.filename):
-            # Delete old file if it exists
-            if filename:
-                old_filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medications', filename)
-                if os.path.exists(old_filepath):
-                    os.remove(old_filepath)
-            
-            # Save new file
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'medications'), exist_ok=True)
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'medications', filename))
+        new_filename = save_upload(file, 'medications') if file and allowed_file(file.filename) else None
         
         try:
-            MedicationService.update(med_id, user_id, request.form, filename)
+            MedicationService.update(med_id, user_id, request.form, new_filename)
+            if new_filename:
+                delete_upload('medications', medication.get('attachment'))
             flash('Medication updated successfully', 'success')
             return redirect(url_for('medications_list'))
         except Exception as e:
@@ -688,7 +679,7 @@ class LabReportService:
         return col_lab_reports.insert_one(report)
     
     @staticmethod
-    def update(report_id, user_id, data):
+    def update(report_id, user_id, data, filename=None):
         updates = {
             "name": data.get('name'),
             "test_type": data.get('test_type'),
@@ -696,6 +687,8 @@ class LabReportService:
             "notes": data.get('notes'),
             "updated_at": datetime.utcnow()
         }
+        if filename is not None:
+            updates['filename'] = filename
         return col_lab_reports.update_one(
             {"_id": ObjectId(report_id),
             "user_id": ObjectId(user_id)},
@@ -748,9 +741,7 @@ class EmergencyNotesService:
             {"$pull": {"files": filename}}
         )
         if result.modified_count > 0:
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'emergency', filename)
-            if os.path.exists(filepath):
-                os.remove(filepath)
+            delete_upload('emergency', filename)
             return True
         return False
 
@@ -824,8 +815,7 @@ def vaccines_create():
         filename = None
         
         if file and allowed_file(file.filename):
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'vaccines', filename))
+            filename = save_upload(file, 'vaccines')
         
         try:
             VaccineService.create(user_id, request.form, filename)
@@ -887,10 +877,7 @@ def lab_reports_create():
         filename = None
         
         if file and allowed_file(file.filename):
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            #
-            os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports'), exist_ok=True)
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports', filename))
+            filename = save_upload(file, 'lab_reports')
         
         try:
             LabReportService.create(user_id, request.form, filename)
@@ -925,28 +912,12 @@ def lab_reports_edit(report_id):
         return redirect(url_for('lab_reports_list'))
     
     if request.method == 'POST':
+        file = request.files.get('report_file')
+        new_filename = save_upload(file, 'lab_reports') if file and allowed_file(file.filename) else None
         try:
-            file = request.files.get('report_file')
-            filename = report.get('filename')
-            
-            if file and allowed_file(file.filename):
-                if filename:
-                    old_filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports', filename)
-                    if os.path.exists(old_filepath):
-                        os.remove(old_filepath)
-                
-                filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-                os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports'), exist_ok=True)
-                file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports', filename))
-            
-            LabReportService.update(report_id, user_id, request.form)
-            
-            if file and allowed_file(file.filename):
-                col_lab_reports.update_one(
-                    {"_id": ObjectId(report_id)},
-                    {"$set": {"filename": filename}}
-                )
-            
+            LabReportService.update(report_id, user_id, request.form, new_filename)
+            if new_filename:
+                delete_upload('lab_reports', report.get('filename'))
             flash('Lab report updated successfully', 'success')
             return redirect(url_for('lab_reports_list'))
         except Exception as e:
@@ -1564,6 +1535,24 @@ def download_vaccine_attachment(vaccine_id):
         download_name=os.path.basename(vaccine['attachment'])
     )
 
+@app.route('/view/vaccine/<vaccine_id>')
+@login_required
+def view_vaccine_attachment(vaccine_id):
+    user_id = session['user']['_id']
+    vaccine = VaccineService.get_by_id(vaccine_id, user_id)
+    
+    if not vaccine or not vaccine.get('attachment'):
+        flash('File not found', 'error')
+        return redirect(url_for('vaccines_list'))
+    
+    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'vaccines', vaccine['attachment'])
+    
+    if not os.path.exists(filepath):
+        flash('File no longer available', 'error')
+        return redirect(url_for('vaccines_list'))
+    
+    return send_file(filepath)
+
 @app.route('/view/lab-report/<report_id>')
 @login_required
 def view_lab_report_attachment(report_id):
@@ -1696,16 +1685,27 @@ def emergency_notes():
         if 'files' in request.files:
             for file in request.files.getlist('files'):
                 if file and allowed_file(file.filename):
-                    filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-                    os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'emergency'), exist_ok=True)
-                    file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'emergency', filename))
-                    files.append(filename)
+                    files.append(save_upload(file, 'emergency'))
         
         EmergencyNotesService.create_or_update(user_id, request.form, files)
         flash('Emergency information updated successfully', 'success')
         return redirect(url_for('emergency_notes'))
     
     return render_template('emergency_notes/view.html', notes=notes)
+
+@app.route('/emergency-notes/file/<filename>')
+@login_required
+def view_emergency_file(filename):
+    notes = EmergencyNotesService.get(session['user']['_id'])
+    if not notes or filename not in notes.get('files', []):
+        flash('File not found', 'error')
+        return redirect(url_for('emergency_notes'))
+    
+    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'emergency', secure_filename(filename))
+    if not os.path.exists(filepath):
+        flash('File no longer available', 'error')
+        return redirect(url_for('emergency_notes'))
+    return send_file(filepath)
 
 @app.route('/export/emergency-info')
 @login_required

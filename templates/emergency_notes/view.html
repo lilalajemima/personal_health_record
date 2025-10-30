@@ -40,7 +40,7 @@
                         {% for file in notes.files %}
                         <div class="list-group-item d-flex justify-content-between align-items-center">
                             <div>
-                                <a href="{{ url_for('static', filename='uploads/emergency/' + file) }}" target="_blank">
+                                <a href="{{ url_for('view_emergency_file', filename=file) }}" target="_blank">
                                     <i class="fas fa-file me-2"></i> {{ file }}
                                 </a>
                             </div>
