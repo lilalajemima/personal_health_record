@@ -648,6 +648,9 @@ class VaccineService:
     
     @staticmethod
     def delete(vaccine_id, user_id):
+        vaccine = VaccineService.get_by_id(vaccine_id, user_id)
+        if vaccine:
+            delete_upload('vaccines', vaccine.get('attachment'))
         return col_vaccines.delete_one({
             "_id": ObjectId(vaccine_id),
             "user_id": ObjectId(user_id)
@@ -697,6 +700,9 @@ class LabReportService:
     
     @staticmethod
     def delete(report_id, user_id):
+        report = LabReportService.get_by_id(report_id, user_id)
+        if report:
+            delete_upload('lab_reports', report.get('filename'))
         return col_lab_reports.delete_one({
             "_id": ObjectId(report_id),
             "user_id": ObjectId(user_id)
