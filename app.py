@@ -633,13 +633,15 @@ class VaccineService:
         return col_vaccines.insert_one(vaccine)
     
     @staticmethod
-    def update(vaccine_id, user_id, data):
+    def update(vaccine_id, user_id, data, filename=None):
         updates = {
             "name": data.get('name'),
             "date": datetime.strptime(data.get('date'), '%Y-%m-%d') if data.get('date') else None,
             "booster_due": datetime.strptime(data.get('booster_due'), '%Y-%m-%d') if data.get('booster_due') else None,
             "updated_at": datetime.utcnow()
         }
+        if filename is not None:
+            updates['attachment'] = filename
         return col_vaccines.update_one(
             {"_id": ObjectId(vaccine_id),
             "user_id": ObjectId(user_id)},
@@ -843,8 +845,12 @@ def vaccines_edit(vaccine_id):
         return redirect(url_for('vaccines_list'))
     
     if request.method == 'POST':
+        file = request.files.get('attachment')
+        new_filename = save_upload(file, 'vaccines') if file and allowed_file(file.filename) else None
         try:
-            VaccineService.update(vaccine_id, user_id, request.form)
+            VaccineService.update(vaccine_id, user_id, request.form, new_filename)
+            if new_filename:
+                delete_upload('vaccines', vaccine.get('attachment'))
             flash('Vaccine record updated successfully', 'success')
             return redirect(url_for('vaccines_list'))
         except Exception as e:
