@@ -347,12 +347,10 @@ def dashboard():
         "due_date": {"$gte": datetime.utcnow()}
     }).sort("due_date", 1).limit(3))
     
+    today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     next_vaccine = col_vaccines.find_one({
         "user_id": ObjectId(user_id),
-        "$or": [
-            {"booster_due": {"$gte": datetime.utcnow().strftime('%Y-%m-%d')}},
-            {"booster_due": {"$exists": False}}
-        ]
+        "booster_due": {"$gte": today}
     }, sort=[("booster_due", 1)])
     
     recent_lab = col_lab_reports.find_one(
