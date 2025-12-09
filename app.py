@@ -374,31 +374,50 @@ def profile():
     user = UserService.get_by_id(user_id)
     
     if request.method == 'POST':
-        updates = {
-            "name": request.form.get('name'),
-            "email": request.form.get('email'),
-            "age": int(request.form.get('age')) if request.form.get('age') else None,
-            "weight": float(request.form.get('weight')) if request.form.get('weight') else None,
-            "gender": request.form.get('gender'),
-            "updated_at": datetime.utcnow()
-        }
-        
-        if 'avatar' in request.files:
-            file = request.files['avatar']
-            if file and allowed_file(file.filename):
-                delete_upload('avatars', user.get('avatar'))
-                filename = save_upload(file, 'avatars')
-                updates['avatar'] = filename
-                updates['avatar_url'] = url_for('avatar', v=filename[:8])
-        
-        if request.form.get('current_password') and request.form.get('new_password'):
-            if pbkdf2_sha256.verify(request.form.get('current_password'), user['password']):
-                updates['password'] = pbkdf2_sha256.hash(request.form.get('new_password'))
-            else:
-                flash("Current password is incorrect", "error")
+        updates = {}
+
+        if 'name' in request.form:
+            email = (request.form.get('email') or "").strip()
+            existing = UserService.get_by_email(email)
+            if existing and existing['_id'] != user['_id']:
+                flash("That email is already used by another account", "error")
+                return redirect(url_for('profile'))
+
+            try:
+                updates.update({
+                    "name": request.form.get('name', "").strip(),
+                    "email": email,
+                    "age": int(request.form.get('age')) if request.form.get('age') else None,
+                    "weight": float(request.form.get('weight')) if request.form.get('weight') else None,
+                    "gender": request.form.get('gender'),
+                })
+            except ValueError:
+                flash("Age and weight must be numbers", "error")
                 return redirect(url_for('profile'))
         
-        UserService.update(user_id, updates)
+        file = request.files.get('avatar')
+        if file and allowed_file(file.filename):
+            delete_upload('avatars', user.get('avatar'))
+            filename = save_upload(file, 'avatars')
+            updates['avatar'] = filename
+            updates['avatar_url'] = url_for('avatar', v=filename[:8])
+        
+        if request.form.get('new_password'):
+            new_password = request.form.get('new_password')
+            if not pbkdf2_sha256.verify(request.form.get('current_password') or "", user['password']):
+                flash("Current password is incorrect", "error")
+                return redirect(url_for('profile'))
+            if new_password != request.form.get('confirm_password'):
+                flash("New passwords do not match", "error")
+                return redirect(url_for('profile'))
+            if len(new_password) < MIN_PASSWORD_LENGTH:
+                flash(f"Password must be at least {MIN_PASSWORD_LENGTH} characters", "error")
+                return redirect(url_for('profile'))
+            updates['password'] = pbkdf2_sha256.hash(new_password)
+        
+        if updates:
+            updates['updated_at'] = datetime.utcnow()
+            UserService.update(user_id, updates)
         session['user'] = session_user(UserService.get_by_id(user_id))
         flash("Profile updated successfully", "success")
         return redirect(url_for('profile'))
