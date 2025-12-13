@@ -49,6 +49,10 @@ ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'pdf'}
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
+MIN_PASSWORD_LENGTH = 8
+MAX_LOGIN_ATTEMPTS = 5
+LOCKOUT_MINUTES = 15
+
 # Database setup
 client = MongoClient(os.getenv("MONGO_URI"))
 db = client.kobatela
@@ -242,8 +246,8 @@ class User:
 
     def signup(self):
         user_data = {
-            "name": request.form.get('name', ""),
-            "email": request.form.get('email'),
+            "name": request.form.get('name', "").strip(),
+            "email": (request.form.get('email') or "").strip(),
             "password": request.form.get('password'),
             "age": int(request.form.get('age', 0)) if request.form.get('age') else None,
             "gender": request.form.get('gender'),
@@ -251,6 +255,10 @@ class User:
             "avatar_url": "",
             "role": "user"
         }
+
+        if len(user_data['password'] or "") < MIN_PASSWORD_LENGTH:
+            flash(f"Password must be at least {MIN_PASSWORD_LENGTH} characters", "error")
+            return redirect(url_for('signup'))
 
         if UserService.get_by_email(user_data['email']):
             flash("Email already exists", "error")
@@ -263,13 +271,28 @@ class User:
         return redirect(url_for('signup'))
 
     def login(self):
-        email = request.form.get('email').strip()
-        password = request.form.get('password').strip()
+        email = (request.form.get('email') or "").strip()
+        password = request.form.get('password') or ""
         user = UserService.get_by_email(email)
+
+        if user and user.get('locked_until') and user['locked_until'] > datetime.utcnow():
+            flash(f"Too many failed attempts. Try again in {LOCKOUT_MINUTES} minutes.", "error")
+            return redirect(url_for('login'))
         
         if user and pbkdf2_sha256.verify(password, user['password']):
-            UserService.update(user['_id'], {"last_login": datetime.utcnow()})
+            UserService.update(user['_id'], {
+                "last_login": datetime.utcnow(),
+                "failed_logins": 0,
+                "locked_until": None
+            })
             return self.start_session(user)
+
+        if user:
+            failed = user.get('failed_logins', 0) + 1
+            updates = {"failed_logins": failed}
+            if failed >= MAX_LOGIN_ATTEMPTS:
+                updates = {"failed_logins": 0, "locked_until": datetime.utcnow() + timedelta(minutes=LOCKOUT_MINUTES)}
+            UserService.update(user['_id'], updates)
         
         flash("Invalid credentials", "error")
         return redirect(url_for('login'))
