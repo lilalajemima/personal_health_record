@@ -9,6 +9,7 @@ from flask_wtf.csrf import CSRFProtect
 from datetime import datetime, timedelta
 from flask.json.provider import DefaultJSONProvider
 from bson import ObjectId
+from bson.errors import InvalidId
 from io import BytesIO
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import letter
@@ -94,6 +95,11 @@ def login_required(f):
         flash("Please log in to access this page", "error")
         return redirect(url_for('login'))
     return wrap
+
+@app.errorhandler(InvalidId)
+def invalid_record_id(e):
+    flash("Record not found", "error")
+    return redirect(url_for('dashboard'))
 
 #########################################################################################################################################################################################################################
 class UserService:
