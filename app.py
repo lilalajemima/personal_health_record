@@ -488,8 +488,9 @@ def medical_history_create():
             MedicalHistoryService.create(user_id, request.form, filename)
             flash('Entry created successfully', 'success')
             return redirect(url_for('medical_history_list'))
-        except Exception as e:
-            flash(f'Error creating entry: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error creating entry')
+            flash('Error creating entry. Please check the details and try again.', 'error')
     
     return render_template('medical_history/create.html')
 
@@ -513,8 +514,9 @@ def medical_history_edit(entry_id):
                 delete_upload('medical_history', entry.get('filename'))
             flash('Entry updated successfully', 'success')
             return redirect(url_for('medical_history_list'))
-        except Exception as e:
-            flash(f'Error updating entry: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error updating entry')
+            flash('Error updating entry. Please check the details and try again.', 'error')
     
     return render_template('medical_history/edit.html', entry=entry)
 
@@ -554,8 +556,9 @@ def medications_create():
             MedicationService.create(user_id, request.form, filename)
             flash('Medication added successfully', 'success')
             return redirect(url_for('medications_list'))
-        except Exception as e:
-            flash(f'Error adding medication: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error adding medication')
+            flash('Error adding medication. Please check the details and try again.', 'error')
     
     return render_template('medications/create.html')
 
@@ -579,8 +582,9 @@ def medications_edit(med_id):
                 delete_upload('medications', medication.get('attachment'))
             flash('Medication updated successfully', 'success')
             return redirect(url_for('medications_list'))
-        except Exception as e:
-            flash(f'Error updating medication: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error updating medication')
+            flash('Error updating medication. Please check the details and try again.', 'error')
     
     return render_template('medications/edit.html', medication=medication)
 
@@ -624,8 +628,8 @@ def api_medical_history_create():
             'message': 'Entry created',
             'id': str(result.inserted_id)
         }), 201
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({'success': False, 'error': 'Invalid data'}), 400
 
 @app.route('/view/medical-history/<entry_id>')
 @login_required
@@ -875,8 +879,9 @@ def vaccines_create():
             VaccineService.create(user_id, request.form, filename)
             flash('Vaccine record added successfully', 'success')
             return redirect(url_for('vaccines_list'))
-        except Exception as e:
-            flash(f'Error adding vaccine: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error adding vaccine')
+            flash('Error adding vaccine. Please check the details and try again.', 'error')
     
     return render_template('vaccines/create.html')
 
@@ -899,8 +904,9 @@ def vaccines_edit(vaccine_id):
                 delete_upload('vaccines', vaccine.get('attachment'))
             flash('Vaccine record updated successfully', 'success')
             return redirect(url_for('vaccines_list'))
-        except Exception as e:
-            flash(f'Error updating vaccine: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error updating vaccine')
+            flash('Error updating vaccine. Please check the details and try again.', 'error')
     
     return render_template('vaccines/edit.html', vaccine=vaccine)
 
@@ -941,8 +947,9 @@ def lab_reports_create():
             LabReportService.create(user_id, request.form, filename)
             flash('Lab report uploaded successfully', 'success')
             return redirect(url_for('lab_reports_list'))
-        except Exception as e:
-            flash(f'Error uploading lab report: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error uploading lab report')
+            flash('Error uploading lab report. Please check the details and try again.', 'error')
     
     return render_template('lab_reports/create.html')
 
@@ -978,8 +985,9 @@ def lab_reports_edit(report_id):
                 delete_upload('lab_reports', report.get('filename'))
             flash('Lab report updated successfully', 'success')
             return redirect(url_for('lab_reports_list'))
-        except Exception as e:
-            flash(f'Error updating lab report: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error updating lab report')
+            flash('Error updating lab report. Please check the details and try again.', 'error')
     
     return render_template('lab_reports/edit.html', report=report)
 
@@ -999,8 +1007,9 @@ def reminders_create():
     try:
         ReminderService.create(user_id, request.form)
         flash('Reminder set successfully', 'success')
-    except Exception as e:
-        flash(f'Error setting reminder: {str(e)}', 'error')
+    except Exception:
+        app.logger.exception('Error setting reminder')
+        flash('Error setting reminder. Please check the details and try again.', 'error')
     
     return redirect(request.referrer or url_for('dashboard'))
 
@@ -1024,8 +1033,9 @@ def reminders_update(reminder_id):
     try:
         ReminderService.update(reminder_id, user_id, request.form)
         flash('Reminder updated successfully', 'success')
-    except Exception as e:
-        flash(f'Error updating reminder: {str(e)}', 'error')
+    except Exception:
+        app.logger.exception('Error updating reminder')
+        flash('Error updating reminder. Please check the details and try again.', 'error')
     
     return redirect(url_for('reminders_list'))
 
