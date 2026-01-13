@@ -101,6 +101,13 @@ def invalid_record_id(e):
     flash("Record not found", "error")
     return redirect(url_for('dashboard'))
 
+@app.after_request
+def security_headers(response):
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['Referrer-Policy'] = 'same-origin'
+    return response
+
 #########################################################################################################################################################################################################################
 class UserService:
     @staticmethod
