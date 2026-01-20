@@ -11,6 +11,7 @@ from flask.json.provider import DefaultJSONProvider
 from bson import ObjectId
 from bson.errors import InvalidId
 from io import BytesIO
+from urllib.parse import quote
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
@@ -1742,7 +1743,7 @@ This information should be used in case of emergency by medical personnel.
 --
 Sent via Kobatela Health"""
     
-    mailto_link = f"mailto:{email}?subject={subject}&body={body}"
+    mailto_link = f"mailto:{quote(email)}?subject={quote(subject)}&body={quote(body)}"
     
     flash(f'Click to share your emergency info with {email}', 'success')
     return render_template('emergency_notes/view.html', 
