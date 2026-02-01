@@ -12,7 +12,6 @@ from bson import ObjectId
 from bson.errors import InvalidId
 from io import BytesIO
 from urllib.parse import quote
-from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
