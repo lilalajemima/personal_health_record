@@ -41,7 +41,7 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 
 ### Local Installation 
 1. Clone the repository and  go to the root directory for this project with: 
- git clone https://github.com/lilalajemima/personal_health_record.git  then cd kobatela
+ git clone https://github.com/lilalajemima/personal_health_record.git  then cd personal_health_record
 
 2. Create and activate a virtual environment with: 
  python -m venv venv then source venv/bin/activate
@@ -64,6 +64,13 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 2. File Upload Problems: Verify that the UPLOAD_FOLDER has write permissions and Check file size and allowed extensions
 
 3. Environment Variables Not Loading: Ensure that the  .env file is in the root directory and restart Flask after making changes to .env
+
+## Security notes
+- Uploaded files are stored outside the static folder and are only served to the signed-in owner
+- Sessions only hold the user id and display name, never health data
+- All forms are protected against CSRF
+- Accounts are locked for 15 minutes after 5 failed login attempts
+- The app refuses to start without a SECRET_KEY
 
 ## User guide and Deployed Solution 
 1. Registration: Create an account with your email and basic information
