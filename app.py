@@ -4,6 +4,8 @@ from pymongo import MongoClient
 from passlib.hash import pbkdf2_sha256
 import uuid
 import os
+import re
+import secrets
 from werkzeug.utils import secure_filename
 from flask_wtf.csrf import CSRFProtect
 from datetime import datetime, timedelta
@@ -66,6 +68,8 @@ col_vaccines = db.vaccines
 col_lab_reports = db.lab_reports
 col_emergency_notes = db.emergency_notes
 col_reminders = db.reminders
+col_care_circle = db.care_circle
+col_access_log = db.access_log
 
 # Helper functions
 def allowed_file(filename):
@@ -1794,6 +1798,195 @@ def export_emergency_info():
         download_name=f"emergency_info_{datetime.now().strftime('%Y%m%d')}.pdf",
         mimetype='application/pdf'
     )
+
+SHAREABLE_SECTIONS = {
+    'emergency': 'Emergency info',
+    'vaccines': 'Vaccines',
+    'medications': 'Medications',
+    'reminders': 'Reminders',
+}
+RELATIONSHIPS = ['Partner', 'Parent', 'Child', 'Sibling', 'Friend', 'Community health worker', 'Other']
+USSD_CODE = os.getenv('USSD_CODE', '*384*1234#')
+INVITE_DAYS = 7
+MAX_PIN_ATTEMPTS = 3
+USSD_SCREEN_LIMIT = 180
+
+def normalize_phone(phone):
+    phone = re.sub(r'[\s\-()]', '', phone or '')
+    if phone.startswith('00'):
+        phone = '+' + phone[2:]
+    return phone if re.fullmatch(r'\+\d{9,15}', phone) else None
+
+def first_name(user):
+    return (user.get('name') or 'Your contact').split()[0]
+
+class CareCircleService:
+    @staticmethod
+    def get_all(owner_id):
+        return list(col_care_circle.find({
+            "owner_id": ObjectId(owner_id),
+            "status": {"$ne": "revoked"}
+        }).sort("created_at", -1))
+
+    @staticmethod
+    def get_by_id(member_id, owner_id):
+        return col_care_circle.find_one({
+            "_id": ObjectId(member_id),
+            "owner_id": ObjectId(owner_id)
+        })
+
+    @staticmethod
+    def for_phone(phone, status):
+        return list(col_care_circle.find({"phone": phone, "status": status}).sort("created_at", 1))
+
+    @staticmethod
+    def add(owner_id, name, phone, relationship, sections, nudges):
+        code = f"{secrets.randbelow(10**6):06d}"
+        member = {
+            "owner_id": ObjectId(owner_id),
+            "name": name,
+            "phone": phone,
+            "relationship": relationship,
+            "sections": sections,
+            "nudges": nudges,
+            "status": "invited",
+            "invite_hash": pbkdf2_sha256.hash(code),
+            "invite_expires": datetime.utcnow() + timedelta(days=INVITE_DAYS),
+            "failed_pins": 0,
+            "created_at": datetime.utcnow()
+        }
+        col_care_circle.insert_one(member)
+        return member, code
+
+    @staticmethod
+    def update(member_id, owner_id, sections, nudges):
+        return col_care_circle.update_one(
+            {"_id": ObjectId(member_id), "owner_id": ObjectId(owner_id)},
+            {"$set": {"sections": sections, "nudges": nudges, "updated_at": datetime.utcnow()}}
+        )
+
+    @staticmethod
+    def revoke(member_id, owner_id):
+        return col_care_circle.update_one(
+            {"_id": ObjectId(member_id), "owner_id": ObjectId(owner_id)},
+            {"$set": {"status": "revoked", "pin_hash": None, "revoked_at": datetime.utcnow()}}
+        )
+
+    @staticmethod
+    def match_invite(phone, code):
+        for member in CareCircleService.for_phone(phone, "invited"):
+            if member['invite_expires'] > datetime.utcnow() and pbkdf2_sha256.verify(code, member['invite_hash']):
+                return member
+        return None
+
+    @staticmethod
+    def accept(member, pin):
+        col_care_circle.update_one(
+            {"_id": member['_id']},
+            {"$set": {
+                "status": "active",
+                "pin_hash": pbkdf2_sha256.hash(pin),
+                "invite_hash": None,
+                "accepted_at": datetime.utcnow()
+            }}
+        )
+
+    @staticmethod
+    def check_pin(member, pin):
+        if member.get('locked_until') and member['locked_until'] > datetime.utcnow():
+            return False
+        if member.get('pin_hash') and pbkdf2_sha256.verify(pin, member['pin_hash']):
+            if member.get('failed_pins'):
+                col_care_circle.update_one({"_id": member['_id']}, {"$set": {"failed_pins": 0}})
+            return True
+
+        failed = member.get('failed_pins', 0) + 1
+        updates = {"failed_pins": failed}
+        if failed >= MAX_PIN_ATTEMPTS:
+            updates = {"failed_pins": 0, "locked_until": datetime.utcnow() + timedelta(minutes=30)}
+        col_care_circle.update_one({"_id": member['_id']}, {"$set": updates})
+        return False
+
+    @staticmethod
+    def log(member, action, section=None):
+        col_access_log.insert_one({
+            "owner_id": member['owner_id'],
+            "member_id": member['_id'],
+            "member_name": member['name'],
+            "action": action,
+            "section": section,
+            "channel": "ussd",
+            "at": datetime.utcnow()
+        })
+
+    @staticmethod
+    def activity(owner_id, limit=20):
+        return list(col_access_log.find({"owner_id": ObjectId(owner_id)}).sort("at", -1).limit(limit))
+
+def sections_from_form(form):
+    return [key for key in SHAREABLE_SECTIONS if form.get(f'section_{key}')]
+
+@app.route('/care-circle')
+@login_required
+def care_circle():
+    user_id = session['user']['_id']
+    return render_template('care_circle/list.html',
+        members=CareCircleService.get_all(user_id),
+        activity=CareCircleService.activity(user_id),
+        sections=SHAREABLE_SECTIONS,
+        relationships=RELATIONSHIPS,
+        ussd_code=USSD_CODE
+    )
+
+@app.route('/care-circle/add', methods=['POST'])
+@login_required
+def care_circle_add():
+    user_id = session['user']['_id']
+    name = request.form.get('name', '').strip()
+    phone = normalize_phone(request.form.get('phone'))
+    sections = sections_from_form(request.form)
+
+    if not name or not phone:
+        flash('Enter a name and a phone number with country code, for example +243812345678', 'error')
+        return redirect(url_for('care_circle'))
+    if not sections:
+        flash('Choose at least one section to share', 'error')
+        return redirect(url_for('care_circle'))
+    if col_care_circle.find_one({"owner_id": ObjectId(user_id), "phone": phone, "status": {"$ne": "revoked"}}):
+        flash('This number is already in your care circle', 'error')
+        return redirect(url_for('care_circle'))
+
+    member, code = CareCircleService.add(
+        user_id, name, phone,
+        request.form.get('relationship', 'Other'),
+        sections,
+        bool(request.form.get('nudges'))
+    )
+    flash(f'{name} was added. Give them this code to accept the invitation: {code}', 'success')
+    return redirect(url_for('care_circle'))
+
+@app.route('/care-circle/<member_id>/update', methods=['POST'])
+@login_required
+def care_circle_update(member_id):
+    user_id = session['user']['_id']
+    sections = sections_from_form(request.form)
+    if not sections:
+        flash('Choose at least one section, or remove this person instead', 'error')
+        return redirect(url_for('care_circle'))
+
+    CareCircleService.update(member_id, user_id, sections, bool(request.form.get('nudges')))
+    flash('Sharing updated', 'success')
+    return redirect(url_for('care_circle'))
+
+@app.route('/care-circle/<member_id>/revoke', methods=['POST'])
+@login_required
+def care_circle_revoke(member_id):
+    user_id = session['user']['_id']
+    if CareCircleService.revoke(member_id, user_id).modified_count:
+        flash('Access removed', 'success')
+    else:
+        flash('Person not found', 'error')
+    return redirect(url_for('care_circle'))
 
 if __name__ == '__main__':
     app.run(debug=DEBUG)
