@@ -19,6 +19,8 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
 from dotenv import load_dotenv
 
+from sms import send_sms
+
 # Load environment variables
 load_dotenv()
 
@@ -1962,7 +1964,10 @@ def care_circle_add():
         sections,
         bool(request.form.get('nudges'))
     )
-    flash(f'{name} was added. Give them this code to accept the invitation: {code}', 'success')
+    owner = UserService.get_by_id(user_id)
+    send_sms(phone, f"{first_name(owner)} added you to their Kobatela care circle. "
+                    f"Dial {USSD_CODE}, choose 1 and enter code {code}. The code expires in {INVITE_DAYS} days.")
+    flash(f'Invitation sent to {name}. If the SMS does not arrive, give them this code: {code}', 'success')
     return redirect(url_for('care_circle'))
 
 @app.route('/care-circle/<member_id>/update', methods=['POST'])
