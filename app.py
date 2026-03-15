@@ -1,8 +1,9 @@
-from flask import Flask, render_template, session, redirect, request, url_for, flash, send_file, jsonify
+from flask import Flask, render_template, session, redirect, request, url_for, flash, send_file, jsonify, abort, Response
 from functools import wraps
 from pymongo import MongoClient
 from passlib.hash import pbkdf2_sha256
 import uuid
+import hmac
 import os
 import re
 import secrets
@@ -1992,6 +1993,148 @@ def care_circle_revoke(member_id):
     else:
         flash('Person not found', 'error')
     return redirect(url_for('care_circle'))
+
+def ussd_screen(title, lines, prefix="END", footer=None):
+    limit = USSD_SCREEN_LIMIT - (len(footer) + 1 if footer else 0)
+    body = title
+    for line in lines:
+        if len(body) + len(line) + 1 > limit:
+            break
+        body += "\n" + line
+    if footer:
+        body += "\n" + footer
+    return f"{prefix} {body}"
+
+def due_reminders(owner_id):
+    now = datetime.utcnow()
+    return list(col_reminders.find({
+        "user_id": owner_id,
+        "due_date": {"$gte": now - timedelta(days=30), "$lte": now + timedelta(days=7)}
+    }).sort("due_date", 1).limit(3))
+
+def ussd_section(member, owner, section):
+    owner_id = owner['_id']
+    name = first_name(owner)
+
+    if section == 'emergency':
+        notes = col_emergency_notes.find_one({"user_id": owner_id}) or {}
+        return ussd_screen(f"{name}: emergency info", [
+            f"Blood type: {notes.get('blood_type') or 'not set'}",
+            f"Allergies: {notes.get('allergies') or 'none listed'}",
+            f"Conditions: {notes.get('medical_conditions') or 'none listed'}",
+        ])
+
+    if section == 'vaccines':
+        vaccines = list(col_vaccines.find({"user_id": owner_id, "booster_due": {"$ne": None}}).sort("booster_due", 1).limit(4))
+        lines = [
+            f"{v['name']}: {v['booster_due'].strftime('%d %b %Y')}{' OVERDUE' if v['booster_due'] < datetime.utcnow() else ''}"
+            for v in vaccines
+        ]
+        return ussd_screen(f"{name}: boosters due", lines or ["No boosters due"])
+
+    if section == 'medications':
+        meds = list(col_medications.find({"user_id": owner_id}).sort("created_at", -1).limit(4))
+        lines = [f"{m['name']} {m.get('dosage') or ''}, {m.get('frequency') or ''}".strip(', ') for m in meds]
+        return ussd_screen(f"{name}: medications", lines or ["No medications listed"])
+
+    reminders = due_reminders(owner_id)
+    if not reminders:
+        return ussd_screen(f"{name}: reminders", ["Nothing due this week"])
+    lines = [f"{r['title']}: {r['due_date'].strftime('%d %b')}" for r in reminders]
+    return ussd_screen(f"{name}: due soon", lines, prefix="CON", footer="1. I checked in with them")
+
+def ussd_accept(phone, steps):
+    if not CareCircleService.for_phone(phone, "invited"):
+        return "END There is no pending invitation for this number."
+    if not steps:
+        return "CON Enter the 6-digit code from your SMS"
+
+    member = CareCircleService.match_invite(phone, steps[0])
+    if not member:
+        return "END That code is wrong or has expired."
+    owner = UserService.get_by_id(member['owner_id'])
+
+    if len(steps) == 1:
+        return f"CON {first_name(owner)} invited you to their care circle.\nChoose a 4-digit PIN"
+    pin = steps[1]
+    if not re.fullmatch(r'\d{4}', pin):
+        return "END Your PIN must be 4 digits. Dial again to retry."
+    if len(steps) == 2:
+        return "CON Enter the PIN again"
+    if steps[2] != pin:
+        return "END The PINs did not match. Dial again to retry."
+
+    CareCircleService.accept(member, pin)
+    CareCircleService.log(member, "joined")
+    return f"END You are now in {first_name(owner)}'s care circle. Dial again and choose 2 to see what they share."
+
+def ussd_support(phone, steps):
+    members = CareCircleService.for_phone(phone, "active")
+    if not members:
+        return "END You are not in anyone's care circle yet."
+
+    owners = {m['_id']: UserService.get_by_id(m['owner_id']) for m in members}
+    if not steps:
+        return ussd_screen("Choose a person:", [
+            f"{i}. {first_name(owners[m['_id']])}" for i, m in enumerate(members, 1)
+        ], prefix="CON")
+
+    if not steps[0].isdigit() or not 1 <= int(steps[0]) <= len(members):
+        return "END Invalid choice."
+    member = members[int(steps[0]) - 1]
+    owner = owners[member['_id']]
+
+    if len(steps) == 1:
+        return "CON Enter your PIN"
+    if not CareCircleService.check_pin(member, steps[1]):
+        return "END Wrong PIN, or too many attempts. Try again later."
+
+    allowed = [key for key in SHAREABLE_SECTIONS if key in member.get('sections', [])]
+    if len(steps) == 2:
+        return ussd_screen(first_name(owner), [
+            f"{i}. {SHAREABLE_SECTIONS[key]}" for i, key in enumerate(allowed, 1)
+        ], prefix="CON")
+
+    if not steps[2].isdigit() or not 1 <= int(steps[2]) <= len(allowed):
+        return "END Invalid choice."
+    section = allowed[int(steps[2]) - 1]
+
+    if len(steps) == 3:
+        CareCircleService.log(member, "viewed", section)
+        return ussd_section(member, owner, section)
+
+    if section == 'reminders' and steps[3] == '1':
+        for reminder in due_reminders(owner['_id']):
+            col_reminders.update_one(
+                {"_id": reminder['_id']},
+                {"$push": {"check_ins": {"member_id": member['_id'], "name": member['name'], "at": datetime.utcnow()}}}
+            )
+        CareCircleService.log(member, "checked_in", section)
+        return f"END Thank you. {first_name(owner)} will see that you checked in."
+    return "END Invalid choice."
+
+@app.route('/ussd', methods=['POST'])
+@csrf.exempt
+def ussd():
+    token = os.getenv('USSD_CALLBACK_TOKEN')
+    if not token or not hmac.compare_digest(request.args.get('token', ''), token):
+        abort(403)
+
+    phone = normalize_phone(request.form.get('phoneNumber'))
+    text = request.form.get('text', '')
+    steps = text.split('*') if text else []
+
+    if not phone:
+        reply = "END Your number could not be read."
+    elif not steps:
+        reply = "CON Kobatela care circle\n1. Accept an invitation\n2. People I support"
+    elif steps[0] == '1':
+        reply = ussd_accept(phone, steps[1:])
+    elif steps[0] == '2':
+        reply = ussd_support(phone, steps[1:])
+    else:
+        reply = "END Invalid choice."
+    return Response(reply, mimetype='text/plain')
 
 if __name__ == '__main__':
     app.run(debug=DEBUG)
