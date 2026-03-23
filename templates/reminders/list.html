@@ -27,7 +27,12 @@
                 <tbody>
                     {% for reminder in reminders %}
                     <tr>
-                        <td>{{ reminder.title }}</td>
+                        <td>
+                            {{ reminder.title }}
+                            {% if reminder.check_ins %}
+                            <small class="text-muted d-block"><i class="fas fa-user-check"></i> {{ reminder.check_ins[-1].name }} checked in</small>
+                            {% endif %}
+                        </td>
                         <td>
                             {% if reminder.type == 'medication' %}
                             <span class="badge bg-info">Medication</span>
