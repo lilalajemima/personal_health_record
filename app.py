@@ -1,5 +1,6 @@
 from flask import Flask, render_template, session, redirect, request, url_for, flash, send_file, jsonify, abort, Response
 from functools import wraps
+import click
 from pymongo import MongoClient
 from passlib.hash import pbkdf2_sha256
 import uuid
@@ -702,6 +703,7 @@ class VaccineService:
             "name": data.get('name'),
             "date": datetime.strptime(data.get('date'), '%Y-%m-%d') if data.get('date') else None,
             "booster_due": datetime.strptime(data.get('booster_due'), '%Y-%m-%d') if data.get('booster_due') else None,
+            "nudged_at": None,
             "updated_at": datetime.utcnow()
         }
         if filename is not None:
@@ -855,6 +857,7 @@ class ReminderService:
             "title": data.get('title'),
             "due_date": datetime.strptime(data.get('due_date'), '%Y-%m-%d') if data.get('due_date') else None,
             "notes": data.get('notes'),
+            "nudged_at": None,
             "updated_at": datetime.utcnow()
         }
         return col_reminders.update_one(
@@ -2135,6 +2138,50 @@ def ussd():
     else:
         reply = "END Invalid choice."
     return Response(reply, mimetype='text/plain')
+
+def send_nudges():
+    now = datetime.utcnow()
+    sent = 0
+    supporters = col_care_circle.find({"status": "active", "nudges": True})
+
+    by_owner = {}
+    for member in supporters:
+        by_owner.setdefault(member['owner_id'], []).append(member)
+
+    for owner_id, members in by_owner.items():
+        owner = UserService.get_by_id(owner_id)
+        if not owner:
+            continue
+
+        due = []
+        if any('reminders' in m['sections'] for m in members):
+            due += [("reminders", r) for r in col_reminders.find({
+                "user_id": owner_id,
+                "due_date": {"$gte": now - timedelta(days=3), "$lte": now + timedelta(days=1)},
+                "nudged_at": None
+            })]
+        if any('vaccines' in m['sections'] for m in members):
+            due += [("vaccines", v) for v in col_vaccines.find({
+                "user_id": owner_id,
+                "booster_due": {"$gte": now - timedelta(days=30), "$lte": now + timedelta(days=3)},
+                "nudged_at": None
+            })]
+
+        for section, item in due:
+            date = item.get('due_date') or item.get('booster_due')
+            message = (f"Kobatela: {first_name(owner)} has a health task due on {date.strftime('%d %b')}. "
+                       f"Dial {USSD_CODE} to see it and check in with them.")
+            for member in members:
+                if section in member['sections'] and send_sms(member['phone'], message):
+                    sent += 1
+            collection = col_reminders if section == 'reminders' else col_vaccines
+            collection.update_one({"_id": item['_id']}, {"$set": {"nudged_at": now}})
+    return sent
+
+@app.cli.command('send-nudges')
+def send_nudges_command():
+    click.echo(f"Sent {send_nudges()} nudges")
+
 
 if __name__ == '__main__':
     app.run(debug=DEBUG)
