@@ -11,6 +11,7 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 - Emergency Information: Critical health details for emergency situations
 - PDF Export: Generate printable reports for doctors or emergency use
 - Reminders: Set alerts for medications, appointments, and boosters
+- Care Circle: Let a partner, relative or friend see the sections you choose and check in on your reminders from any phone over USSD, with SMS nudges when something is due
 
 ## Technology Stack 
 - Backend
@@ -19,6 +20,7 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
  Passlib for secure password hashing
  Flask-WTF for CSRF protection
  ReportLab for PDF generation
+ Africa's Talking for USSD and SMS
 
 - Frontend
  HTML, CSS, JavaScript
@@ -65,12 +67,39 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 
 3. Environment Variables Not Loading: Ensure that the  .env file is in the root directory and restart Flask after making changes to .env
 
+## Care Circle (USSD and SMS)
+In many places, including large parts of the DRC, health programmes that depend on clinics and institutions are hard to rely on, so people end up managing their own care. The care circle builds on the treatment supporter idea used in TB and HIV programmes: someone close to you helps you stay on track.
+
+- From the Care Circle page you add someone by phone number and choose what they can see (emergency info, vaccines, medications, reminders)
+- They get an SMS with a 6-digit code, dial the USSD code, accept the invitation and set a 4-digit PIN
+- After that they can dial in from any phone, no smartphone or data needed, enter their PIN and see only the sections you shared
+- When a reminder or booster is due they get an SMS nudge (with no health details in it) and can dial in to confirm they checked in with you
+- You see every view and check-in under Recent Activity, can change what each person sees, and can remove anyone at any time
+
+### Trying it with the Africa's Talking simulator
+1. Create a free account at africastalking.com and open the sandbox app
+2. Under USSD, create a service code and set the callback URL to https://your-app-url/ussd?token=your USSD_CALLBACK_TOKEN
+3. Under Settings, generate a sandbox API key
+4. Add these to your .env
+ AT_USERNAME=sandbox
+ AT_API_KEY=your sandbox api key
+ USSD_CODE=the service code you created, for example *384*1234#
+ USSD_CALLBACK_TOKEN=any long random string
+5. Add someone to your care circle using a phone number you will use in the simulator, then open the simulator, enter that number and dial the code
+6. To send nudges for anything due, run: flask --app app send-nudges (on Render, set this up as a daily cron job)
+
+If AT_API_KEY is not set, SMS messages are written to the log instead and the invitation code is shown on screen after you add someone.
+
+Going live in the DRC needs a USSD shortcode agreement with the mobile operators and approval from the regulator, so the simulator is the current scope.
+
 ## Security notes
 - Uploaded files are stored outside the static folder and are only served to the signed-in owner
 - Sessions only hold the user id and display name, never health data
 - All forms are protected against CSRF
 - Accounts are locked for 15 minutes after 5 failed login attempts
 - The app refuses to start without a SECRET_KEY
+- Care circle members need a PIN for every USSD session and are locked out for 30 minutes after 3 wrong PINs
+- The USSD callback only accepts requests carrying the secret token, and SMS nudges never contain health details
 
 ## User guide and Deployed Solution 
 1. Registration: Create an account with your email and basic information
