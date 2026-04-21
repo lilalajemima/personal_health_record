@@ -1,6 +1,13 @@
 # Kobatela 
 ## Overview
-Kobatela is a  personal health management web application that allows users to track their medical history, medications, lab reports, vaccinations, and emergency information in one secure place. The system provides tools for managing health records, setting reminders, and generating printable reports.
+Kobatela is a personal electronic health record for people in the Democratic Republic of Congo and other African settings where you cannot count on the health system to keep your records for you. Patients often move between clinics, pharmacies and towns, records stay on paper or with a single facility, and when something goes wrong there is no file to look at. Kobatela puts the record in the hands of the person it belongs to.
+
+Users keep their medical history, medications, lab reports, vaccinations and emergency information in one place, set reminders, and print a summary to take to any clinic. Because many people around them use basic phones, the Care Circle lets a partner, relative, friend or community health worker follow selected parts of the record and check in on missed doses or boosters over USSD and SMS, with no smartphone or internet needed.
+
+### Who it is for
+- Individuals and families who manage their own care because services are far away, interrupted or unaffordable
+- People on long treatments or vaccine schedules who benefit from someone close holding them accountable
+- Anyone who needs to show their history at a new facility, including people who move often or have been displaced
 
 ## Features 
 - User Authentication: Secure signup/login with password hashing
@@ -119,6 +126,12 @@ Going live in the DRC needs a USSD shortcode agreement with the mobile operators
 8. PDF Export: Generate printable versions of your health records
 
 - https://kobatelaa.onrender.com/
+
+## Roadmap
+- French, Lingala and Swahili versions of the web app and USSD menus
+- A USSD shortcode agreement with Congolese mobile operators for a live pilot
+- Export to HL7 FHIR so records can move into clinic systems such as DHIS2 Tracker or OpenMRS
+- Offline use for areas with unreliable connectivity
 
 ## Contributor
 Lilala Runiga Jemima 
