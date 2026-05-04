@@ -2182,6 +2182,100 @@ def send_nudges():
 def send_nudges_command():
     click.echo(f"Sent {send_nudges()} nudges")
 
+# Demo account
+DEMO_EMAIL = os.getenv('DEMO_EMAIL', 'demo@kobatela.app')
+
+def seed_demo():
+    """Create the demo user, or wipe it, and fill it with made-up records."""
+    today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def day(offset):
+        return today + timedelta(days=offset)
+
+    profile = {
+        "name": "Amani Mukendi",
+        "email": DEMO_EMAIL,
+        # nobody logs in with this, the demo button starts the session
+        "password": pbkdf2_sha256.hash(secrets.token_urlsafe(32)),
+        "age": 31,
+        "gender": "female",
+        "weight": 64.0,
+        "avatar": None,
+        "avatar_url": "",
+        "role": "user",
+        "is_demo": True,
+        "updated_at": datetime.utcnow(),
+    }
+    demo = users.find_one({"email": DEMO_EMAIL})
+    if demo:
+        user_id = demo['_id']
+        users.update_one({"_id": user_id}, {"$set": profile})
+    else:
+        user_id = ObjectId()
+        users.insert_one({"_id": user_id, "created_at": datetime.utcnow(), **profile})
+
+    for collection in (col_medical_history, col_medications, col_vaccines,
+                       col_lab_reports, col_emergency_notes, col_reminders):
+        collection.delete_many({"user_id": user_id})
+    col_care_circle.delete_many({"owner_id": user_id})
+    col_access_log.delete_many({"owner_id": user_id})
+
+    def records(items):
+        now = datetime.utcnow()
+        return [{"user_id": user_id, "created_at": now, **item} for item in items]
+
+    col_medical_history.insert_many(records([
+        {"type": "allergy", "details": "Penicillin", "date": day(-2900),
+         "notes": "Rash after a course of amoxicillin as a teenager.", "filename": None},
+        {"type": "hospitalization", "details": "Typhoid fever", "date": day(-1500),
+         "notes": "Five days in hospital, treated with antibiotics. Full recovery.", "filename": None},
+        {"type": "condition", "details": "Malaria (uncomplicated)", "date": day(-420),
+         "notes": "Positive rapid test at the health centre, three days of treatment.", "filename": None},
+        {"type": "condition", "details": "High blood pressure", "date": day(-200),
+         "notes": "Found at a routine check. Follow-up every three months.", "filename": None},
+    ]))
+    col_medications.insert_many(records([
+        {"name": "Amlodipine", "dosage": "5 mg", "frequency": "daily", "times": ["08:00"],
+         "notes": "For blood pressure.", "attachment": None},
+        {"name": "Paracetamol", "dosage": "500 mg", "frequency": "as needed", "times": [],
+         "notes": "For headaches, no more than 4 doses a day.", "attachment": None},
+    ]))
+    col_vaccines.insert_many(records([
+        {"name": "Tetanus (Td)", "date": day(-3640), "booster_due": day(12), "attachment": None},
+        {"name": "Yellow fever", "date": day(-2200), "booster_due": None, "attachment": None},
+        {"name": "COVID-19", "date": day(-1100), "booster_due": None, "attachment": None},
+    ]))
+    col_lab_reports.insert_many(records([
+        {"name": "Full blood count", "test_type": "Blood test", "date": day(-60),
+         "notes": "Haemoglobin a little low, advised iron-rich food.", "filename": None},
+        {"name": "Malaria rapid test", "test_type": "Rapid diagnostic test", "date": day(-420),
+         "notes": "Positive.", "filename": None},
+    ]))
+    col_emergency_notes.insert_one({
+        "user_id": user_id,
+        "blood_type": "O+",
+        "allergies": "Penicillin",
+        "medical_conditions": "High blood pressure, takes amlodipine daily",
+        "emergency_contacts": "Grace Mukendi (sister) +243 81 000 0000",
+        "files": [],
+        "created_at": datetime.utcnow(),
+        "updated_at": datetime.utcnow(),
+    })
+    col_reminders.insert_many(records([
+        {"type": "general", "item_id": None, "title": "Blood pressure check", "due_date": day(3),
+         "notes": "Health centre, bring the blood pressure log."},
+        {"type": "medication", "item_id": None, "title": "Refill amlodipine", "due_date": day(6),
+         "notes": ""},
+        {"type": "vaccine", "item_id": None, "title": "Tetanus booster", "due_date": day(12),
+         "notes": ""},
+    ]))
+    return user_id
+
+@app.cli.command('seed-demo')
+def seed_demo_command():
+    seed_demo()
+    click.echo(f"Demo account ready ({DEMO_EMAIL})")
+
 
 if __name__ == '__main__':
     app.run(debug=DEBUG)
