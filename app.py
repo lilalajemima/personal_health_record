@@ -329,7 +329,8 @@ def session_user(user):
     return {
         "_id": str(user['_id']),
         "name": user.get('name', ""),
-        "avatar_url": user.get('avatar_url', "")
+        "avatar_url": user.get('avatar_url', ""),
+        "demo": bool(user.get('is_demo'))
     }
 
 ##################################################################################################################################################################################################################################
@@ -374,6 +375,16 @@ def signup():
         return user_manager.signup()
     
     return render_template('signup.html')
+
+@app.route('/demo', methods=['POST'])
+def demo():
+    demo_user = users.find_one({"email": DEMO_EMAIL, "is_demo": True})
+    if not demo_user:
+        flash("The demo account isn't set up yet", "error")
+        return redirect(url_for('home'))
+    user_manager.start_session(demo_user)
+    flash("You're in the demo account. Everything here is made up, so click around as much as you like.", "info")
+    return redirect(url_for('dashboard'))
 
 @app.route('/logout')
 @login_required
