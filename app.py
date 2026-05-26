@@ -80,7 +80,13 @@ def allowed_file(filename):
     return '.' in filename and \
            filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
+def in_demo():
+    return bool(session.get('user', {}).get('demo'))
+
 def save_upload(file, folder):
+    if in_demo():
+        flash("File uploads are turned off in the demo account", "info")
+        return None
     ext = file.filename.rsplit('.', 1)[1].lower()
     filename = f"{uuid.uuid4().hex}.{ext}"
     directory = os.path.join(app.config['UPLOAD_FOLDER'], folder)
@@ -429,6 +435,9 @@ def profile():
     user = UserService.get_by_id(user_id)
     
     if request.method == 'POST':
+        if in_demo():
+            flash("The demo profile can't be changed. Create your own account to try this.", "info")
+            return redirect(url_for('profile'))
         updates = {}
 
         if 'name' in request.form:
@@ -1781,7 +1790,9 @@ def emergency_notes():
         if 'files' in request.files:
             for file in request.files.getlist('files'):
                 if file and allowed_file(file.filename):
-                    files.append(save_upload(file, 'emergency'))
+                    saved = save_upload(file, 'emergency')
+                    if saved:
+                        files.append(saved)
         
         EmergencyNotesService.create_or_update(user_id, request.form, files)
         flash('Emergency information updated successfully', 'success')
@@ -1979,6 +1990,10 @@ def care_circle_add():
         sections,
         bool(request.form.get('nudges'))
     )
+    if in_demo():
+        flash(f'This is the demo account, so no SMS was sent. {name} would get the code {code}', 'success')
+        return redirect(url_for('care_circle'))
+
     owner = UserService.get_by_id(user_id)
     send_sms(phone, f"{first_name(owner)} added you to their Kobatela care circle. "
                     f"Dial {USSD_CODE}, choose 1 and enter code {code}. The code expires in {INVITE_DAYS} days.")
@@ -2161,7 +2176,7 @@ def send_nudges():
 
     for owner_id, members in by_owner.items():
         owner = UserService.get_by_id(owner_id)
-        if not owner:
+        if not owner or owner.get('is_demo'):
             continue
 
         due = []
