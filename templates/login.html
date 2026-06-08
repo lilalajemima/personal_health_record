@@ -8,7 +8,7 @@
         <div class="card shadow">
             <div class="card-body p-4">
                 <div class="text-center mb-4">
-                    <img src="{{ url_for('static', filename='images/logo.png') }}" alt="Kobatela" height="50">
+                    {% set size = 50 %}{% include 'partials/brand.html' %}
                     <h3 class="mt-3">Welcome Back</h3>
                 </div>
                 
@@ -29,6 +29,11 @@
                 
                 <div class="text-center mt-3">
                     <p class="mb-0">Don't have an account? <a href="{{ url_for('signup') }}">Sign up</a></p>
+                    <form method="POST" action="{{ url_for('demo') }}" class="mt-2">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <span class="text-muted">Just looking?</span>
+                        <button type="submit" class="btn btn-link p-0 align-baseline">Try the demo account</button>
+                    </form>
                 </div>
             </div>
         </div>

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Kobatela{% endblock %}</title>
+    <meta name="description" content="{% block description %}Kobatela is a personal health record: keep your medical history, medications, vaccines and lab results in one place.{% endblock %}">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/public.css') }}">
+</head>
+<body class="k-public">
+    <div class="k-frame">
+        {% include 'partials/public_nav.html' %}
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% for category, message in messages %}
+            <div class="k-flash k-flash-{{ category }}" role="status">{{ message }}</div>
+            {% endfor %}
+        {% endwith %}
+
+        {% block content %}{% endblock %}
+    </div>
+
+    <footer class="k-footer">
+        <p>&copy; {{ datetime.now().year }} Kobatela &middot; Built by Lilala Jemima</p>
+        <p>Kobatela keeps your records. It does not replace your doctor.</p>
+    </footer>
+</body>
+</html>

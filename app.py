@@ -360,7 +360,7 @@ def datetimeformat(value, format='%Y-%m-%d %H:%M'):
 def home():
     if 'logged_in' in session:
         return redirect(url_for('dashboard'))
-    return render_template('login.html')
+    return render_template('public/home.html')
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():

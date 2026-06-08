@@ -8,7 +8,7 @@
         <div class="card shadow">
             <div class="card-body p-4">
                 <div class="text-center mb-4">
-                    <img src="{{ url_for('static', filename='images/logo.png') }}" alt="Kobatela" height="50">
+                    {% set size = 50 %}{% include 'partials/brand.html' %}
                     <h3 class="mt-3">Create Your Account</h3>
                 </div>
                 

@@ -1,0 +1,51 @@
+{% extends "public/base.html" %}
+
+{% block title %}Kobatela | Your health starts with you{% endblock %}
+
+{% block content %}
+<section class="k-hero">
+    <svg class="k-hero-pulse" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M0 60 H520 l18 -8 l14 8 h22 l14 -46 l16 92 l14 -58 l12 12 h30 l14 -10 l12 10 H1200"/>
+    </svg>
+
+    <ol class="k-memories" aria-hidden="true">
+        <li class="k-memory k-fade-3">
+            <span class="k-memory-icon">
+                <svg viewBox="0 0 24 24"><rect x="3" y="8.5" width="18" height="7" rx="3.5" transform="rotate(-40 12 12)"/><path d="M9.7 9.3l4.6 5.4"/></svg>
+            </span>
+            <span><strong>2017 &middot; Malaria treatment</strong><small>Which medicine was it?</small></span>
+        </li>
+        <li class="k-memory k-fade-2">
+            <span class="k-memory-icon">
+                <svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M12 9v6M9 12h6"/></svg>
+            </span>
+            <span><strong>2020 &middot; Yellow fever vaccine</strong><small>The card got lost in a move</small></span>
+        </li>
+        <li class="k-memory k-fade-1">
+            <span class="k-memory-icon">
+                <svg viewBox="0 0 24 24"><path d="M12 3.5c3 4 5.5 7 5.5 10a5.5 5.5 0 0 1-11 0c0-3 2.5-6 5.5-10z"/></svg>
+            </span>
+            <span><strong>2023 &middot; Blood test</strong><small>Results on paper, somewhere</small></span>
+        </li>
+        <li class="k-memory k-now">
+            <span class="k-memory-icon">
+                <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+            </span>
+            <span><strong>Today &middot; Kobatela</strong><small>Your whole story, in one place</small></span>
+        </li>
+    </ol>
+
+    <div class="k-hero-copy">
+        <p class="k-eyebrow">How much of your health journey can you remember?</p>
+        <h1>Your health starts with you. Track it today.</h1>
+        <p class="k-lead">Keep your medical history, medications, vaccines and lab results in one place, and take them with you to any clinic.</p>
+        <div class="k-cta">
+            <a href="{{ url_for('signup') }}" class="k-btn k-btn-dark">Get started</a>
+            <form method="POST" action="{{ url_for('demo') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="k-btn k-btn-light">Try the demo account</button>
+            </form>
+        </div>
+    </div>
+</section>
+{% endblock %}
