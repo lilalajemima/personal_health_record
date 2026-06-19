@@ -321,3 +321,46 @@
     .k-hero-pulse { display: none; }
     .k-eyebrow { border-radius: 14px; }
 }
+
+/* Features under the hero */
+.k-features { padding: 64px 32px 40px; }
+.k-features h2 {
+    margin: 0 0 28px;
+    font-size: clamp(1.7rem, 3vw, 2.3rem);
+    font-weight: 700;
+    letter-spacing: -0.03em;
+}
+.k-feature-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+}
+.k-feature {
+    padding: 28px;
+    border-radius: 22px;
+    background: var(--k-lilac);
+}
+.k-feature h3 { margin: 18px 0 8px; font-size: 1.15rem; font-weight: 700; }
+.k-feature p { margin: 0; color: var(--k-muted); line-height: 1.55; }
+.k-feature-icon {
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background: var(--k-purple);
+}
+.k-feature-icon svg {
+    width: 24px;
+    height: 24px;
+    fill: none;
+    stroke: #fff;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+@media (max-width: 900px) {
+    .k-features { padding: 44px 8px 20px; }
+    .k-feature-grid { grid-template-columns: 1fr; }
+}
