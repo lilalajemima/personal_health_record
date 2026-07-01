@@ -362,6 +362,10 @@ def home():
         return redirect(url_for('dashboard'))
     return render_template('public/home.html')
 
+@app.route('/about')
+def about():
+    return render_template('public/about.html')
+
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if 'logged_in' in session:

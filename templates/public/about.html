@@ -1,0 +1,60 @@
+{% extends "public/base.html" %}
+
+{% block title %}About | Kobatela{% endblock %}
+{% block description %}Kobatela is a personal health record built by Lilala Jemima, a Congolese software developer, for people who keep track of their own care.{% endblock %}
+
+{% block content %}
+<article class="k-about">
+    <header class="k-about-head">
+        <p class="k-eyebrow k-eyebrow-soft">About Kobatela</p>
+        <h1>Better care starts with better records.</h1>
+        <p class="k-about-lead">
+            Kobatela is a personal project by me, Lilala Jemima. I'm an aspiring software engineer
+            and full-stack developer, and I'm passionate about reimagining how healthcare is accessed
+            and delivered. I believe that starts with something simple: recording it better.
+        </p>
+    </header>
+
+    <section class="k-about-body">
+        <h2>Why I built it</h2>
+        <p>
+            I'm Congolese, from the DRC. At home, health record systems that connect hospitals and
+            clinics to each other are still a long way off. Over the years people see different
+            health workers, results stay on paper, vaccination cards get lost, and much of a
+            person's health history lives only in their memory.
+        </p>
+        <p>
+            Kobatela is my idea for filling that gap from the patient's side. Instead of waiting for
+            institutions to connect their systems, you keep your own personal health record: your
+            medical history, medications, vaccines, lab results and emergency information, in one
+            place you can take to any clinic.
+        </p>
+
+        <aside class="k-note" role="note">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>
+            <div>
+                <h2>Kobatela does not replace your doctor</h2>
+                <p>
+                    It helps you keep track of your health information. It does not diagnose, treat or
+                    give medical advice. Always talk to a qualified health worker about your health, and
+                    in an emergency go to the nearest health facility.
+                </p>
+            </div>
+        </aside>
+    </section>
+
+    <section class="k-try">
+        <div>
+            <h2>Feel free to test it out</h2>
+            <p>Use our demo account to look around. Everything in it is made up and it resets regularly, so click around as much as you like.</p>
+        </div>
+        <div class="k-cta">
+            <form method="POST" action="{{ url_for('demo') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="k-btn k-btn-accent">Try the demo account</button>
+            </form>
+            <a href="{{ url_for('signup') }}" class="k-btn k-btn-outline">Create your own account</a>
+        </div>
+    </section>
+</article>
+{% endblock %}
