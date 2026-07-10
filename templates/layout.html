@@ -71,6 +71,15 @@
     </div>
     {% endif %}
 
+    {% if session.user and session.user.demo %}
+    <div class="demo-banner">
+        <div class="container d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <span><i class="fas fa-flask"></i> You're exploring the demo account. Everything here is made up and gets reset.</span>
+            <a href="{{ url_for('logout') }}?next=signup" class="btn btn-sm btn-light">Create your own account</a>
+        </div>
+    </div>
+    {% endif %}
+
     <main class="container py-4">
         {% with messages = get_flashed_messages(with_categories=true) %}
             {% if messages %}

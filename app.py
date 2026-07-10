@@ -326,6 +326,8 @@ class User:
 
     def signout(self):
         session.clear()
+        if request.args.get('next') == 'signup':
+            return redirect(url_for('signup'))
         flash("You have been logged out", "info")
         return redirect(url_for('login'))
 

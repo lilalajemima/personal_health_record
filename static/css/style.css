@@ -212,3 +212,9 @@ h1, h2, h3, h4, h5, h6 {
         margin-bottom: 1rem;
     }
 }
+.demo-banner {
+    background: #2a0b4f;
+    color: #fff;
+    padding: 8px 0;
+    font-size: 0.92rem;
+}
