@@ -218,3 +218,42 @@ h1, h2, h3, h4, h5, h6 {
     padding: 8px 0;
     font-size: 0.92rem;
 }
+
+/* Getting started guide on the dashboard */
+.welcome-guide .progress { height: 8px; background-color: hsl(240, 67%, 90%); }
+.welcome-guide .progress-bar { background-color: var(--success); }
+.guide-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.guide-step {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 14px;
+    border-radius: 0.5rem;
+    background: #fff;
+    border: 1px solid hsl(240, 67%, 90%);
+}
+.guide-step.is-next { border-color: var(--success); box-shadow: 0 0 0 3px hsla(271, 76%, 53%, .12); }
+.guide-step.is-done { background: transparent; }
+.guide-step.is-done .guide-text { opacity: .6; }
+.guide-marker {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    font-weight: 700;
+    background: hsl(240, 67%, 94%);
+    color: var(--primary);
+}
+.guide-step.is-next .guide-marker { background: var(--success); color: #fff; }
+.guide-step.is-done .guide-marker { background: var(--primary); color: #fff; }
+.guide-text { flex: 1; min-width: 0; }
+.guide-text strong { display: block; color: var(--primary); }
+.guide-text span { display: block; font-size: 0.9rem; color: hsl(270, 10%, 40%); }
+.guide-step .btn { flex: none; }
+
+@media (max-width: 576px) {
+    .guide-step { flex-wrap: wrap; }
+    .guide-step .btn { margin-left: 46px; }
+}

@@ -403,6 +403,37 @@ def demo():
 def logout():
     return user_manager.signout()
 
+def welcome_steps(user):
+    """The getting started guide on the dashboard. Each step ticks itself off."""
+    uid = user['_id']
+    notes = col_emergency_notes.find_one({"user_id": uid}) or {}
+
+    def has(collection, query=None):
+        return collection.find_one({"user_id": uid, **(query or {})}) is not None
+
+    return [
+        {"title": "Start here: fill in your profile",
+         "text": "Add your age, gender and weight so your health summary is complete.",
+         "icon": "fa-user", "url": url_for('profile'), "action": "Open profile",
+         "done": bool(user.get('age') and user.get('gender'))},
+        {"title": "Add your emergency info",
+         "text": "Blood type, allergies and who to call. It's the first thing a clinic needs.",
+         "icon": "fa-exclamation-triangle", "url": url_for('emergency_notes'), "action": "Add emergency info",
+         "done": bool(notes.get('blood_type') or notes.get('allergies') or notes.get('emergency_contacts'))},
+        {"title": "Write down your medical history",
+         "text": "Past illnesses, allergies, surgeries and hospital stays, while you still remember them.",
+         "icon": "fa-notes-medical", "url": url_for('medical_history_create'), "action": "Add an entry",
+         "done": has(col_medical_history)},
+        {"title": "Add your medicines and vaccines",
+         "text": "Then set reminders so you don't miss a dose or a booster.",
+         "icon": "fa-pills", "url": url_for('medications_create'), "action": "Add a medication",
+         "done": has(col_medications) or has(col_vaccines)},
+        {"title": "Invite someone to your care circle",
+         "text": "A partner, relative or health worker can check in on you from any phone.",
+         "icon": "fa-users", "url": url_for('care_circle'), "action": "Open care circle",
+         "done": col_care_circle.find_one({"owner_id": uid, "status": {"$ne": "revoked"}}) is not None},
+    ]
+
 # Dashboard Routes
 @app.route('/dashboard')
 @login_required
@@ -424,8 +455,12 @@ def dashboard():
         {"user_id": ObjectId(user_id)},
         sort=[("date", -1)]
     )
+
+    steps = welcome_steps(UserService.get_by_id(user_id))
+    guide = steps if not all(step['done'] for step in steps) else None
     
     return render_template('dashboard.html',
+        guide=guide,
         med_count=med_count,
         reminders=upcoming_reminders,
         next_vaccine=next_vaccine,

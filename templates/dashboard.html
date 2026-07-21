@@ -29,6 +29,42 @@
     </div>
 </div>
 
+{% if guide %}
+{% set done_count = guide|selectattr('done')|list|length %}
+{% set next_step = guide|rejectattr('done')|first %}
+<div class="card mb-4 welcome-guide">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div>
+            <h5 class="card-title mb-1">Getting started</h5>
+            <small class="text-muted fw-normal">{{ done_count }} of {{ guide|length }} done. Five small steps to a record you can take to any clinic.</small>
+        </div>
+    </div>
+    <div class="card-body">
+        <div class="progress mb-4" role="progressbar" aria-label="Getting started progress" aria-valuenow="{{ done_count }}" aria-valuemin="0" aria-valuemax="{{ guide|length }}">
+            <div class="progress-bar" style="width: {{ (done_count / guide|length * 100)|round|int }}%"></div>
+        </div>
+        <ol class="guide-steps">
+            {% for step in guide %}
+            <li class="guide-step {{ 'is-done' if step.done }} {{ 'is-next' if step is sameas next_step }}">
+                <span class="guide-marker">
+                    {% if step.done %}<i class="fas fa-check"></i>{% else %}{{ loop.index }}{% endif %}
+                </span>
+                <div class="guide-text">
+                    <strong>{{ step.title }}</strong>
+                    <span>{{ step.text }}</span>
+                </div>
+                {% if not step.done %}
+                <a href="{{ step.url }}" class="btn btn-sm {{ 'btn-primary' if step is sameas next_step else 'btn-outline-secondary' }}">
+                    <i class="fas {{ step.icon }}"></i> {{ step.action }}
+                </a>
+                {% endif %}
+            </li>
+            {% endfor %}
+        </ol>
+    </div>
+</div>
+{% endif %}
+
 <div class="row">
     <!-- Health Overview -->
     <div class="col-lg-8">
