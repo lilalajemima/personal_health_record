@@ -456,8 +456,10 @@ def dashboard():
         sort=[("date", -1)]
     )
 
-    steps = welcome_steps(UserService.get_by_id(user_id))
-    guide = steps if not all(step['done'] for step in steps) else None
+    user = UserService.get_by_id(user_id)
+    hidden = session.get('guide_hidden') if in_demo() else user.get('guide_hidden')
+    steps = welcome_steps(user)
+    guide = steps if not hidden and not all(step['done'] for step in steps) else None
     
     return render_template('dashboard.html',
         guide=guide,
@@ -467,6 +469,25 @@ def dashboard():
         recent_lab=recent_lab,
         current_date=datetime.now().strftime('%B %d, %Y')
     )
+
+@app.route('/welcome-guide/hide', methods=['POST'])
+@login_required
+def hide_welcome_guide():
+    # the demo is shared, so only hide it for this visitor
+    if in_demo():
+        session['guide_hidden'] = True
+    else:
+        UserService.update(session['user']['_id'], {"guide_hidden": True})
+    flash("Guide hidden. You can bring it back from your profile.", "info")
+    return redirect(url_for('dashboard'))
+
+@app.route('/welcome-guide/show', methods=['POST'])
+@login_required
+def show_welcome_guide():
+    session.pop('guide_hidden', None)
+    if not in_demo():
+        UserService.update(session['user']['_id'], {"guide_hidden": False})
+    return redirect(url_for('dashboard'))
 
 # Profile Routes
 @app.route('/profile', methods=['GET', 'POST'])

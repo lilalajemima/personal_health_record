@@ -38,6 +38,10 @@
             <h5 class="card-title mb-1">Getting started</h5>
             <small class="text-muted fw-normal">{{ done_count }} of {{ guide|length }} done. Five small steps to a record you can take to any clinic.</small>
         </div>
+        <form method="POST" action="{{ url_for('hide_welcome_guide') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-sm btn-link text-muted">Hide guide</button>
+        </form>
     </div>
     <div class="card-body">
         <div class="progress mb-4" role="progressbar" aria-label="Getting started progress" aria-valuenow="{{ done_count }}" aria-valuemin="0" aria-valuemax="{{ guide|length }}">
