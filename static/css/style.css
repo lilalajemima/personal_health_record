@@ -255,5 +255,6 @@ h1, h2, h3, h4, h5, h6 {
 
 @media (max-width: 576px) {
     .guide-step { flex-wrap: wrap; }
+    .guide-text { flex: 1 1 calc(100% - 46px); }
     .guide-step .btn { margin-left: 46px; }
 }

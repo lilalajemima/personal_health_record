@@ -556,10 +556,10 @@ def avatar():
     user = UserService.get_by_id(session['user']['_id'])
     filename = user.get('avatar') if user else None
     if not filename:
-        return redirect(url_for('static', filename='images/default-avatar.png'))
+        return redirect(url_for('static', filename='images/default-avatar.svg'))
     filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'avatars', secure_filename(filename))
     if not os.path.exists(filepath):
-        return redirect(url_for('static', filename='images/default-avatar.png'))
+        return redirect(url_for('static', filename='images/default-avatar.svg'))
     return send_file(filepath)
 
 # Medical History Routes

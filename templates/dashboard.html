@@ -3,7 +3,6 @@
 {% block title %}Dashboard{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
 <style>
     .priority-badge {
         font-size: 0.75rem;
@@ -160,9 +159,11 @@
                 <p class="text-muted">{{ recent_lab.test_type }}</p>
                 <div class="d-flex justify-content-between align-items-center">
                     <small>{{ recent_lab.date|datetimeformat }}</small>
+                    {% if recent_lab.filename %}
                     <a href="{{ url_for('download_lab_report', report_id=recent_lab._id) }}" class="btn btn-sm btn-outline-primary">
                         <i class="fas fa-download"></i> Download
                     </a>
+                    {% endif %}
                 </div>
             </div>
         </div>
