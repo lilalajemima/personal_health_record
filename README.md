@@ -10,6 +10,9 @@ Users keep their medical history, medications, lab reports, vaccinations and eme
 - Anyone who needs to show their history at a new facility, including people who move often or have been displaced
 
 ## Features 
+- Landing and About pages: A home page that explains Kobatela, and an About page on why I built it
+- Demo account: Anyone can look around with made-up data, no signup needed
+- Getting started guide: Five steps on the dashboard that tick themselves off as you fill in your record
 - User Authentication: Secure signup/login with password hashing
 Medical History Tracking: Record and manage past medical conditions, procedures, and events
 - Medication Management: Track current medications with dosages, frequencies, and notes
@@ -67,12 +70,22 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 5. Run the application to get your web link with:
  python app.py
 
+6. (Optional) Set up the demo account with:
+ flask --app app seed-demo
+ This creates demo@kobatela.app with made-up records, or resets it if it already exists. The "Try the demo account" buttons log straight into it.
+
 ## Common errors you might encounter from experience: 
 1. MongoDB Connection Issues: Verify connection string in .env file, If  you can't connect to your cloud database, running local MongoDB is easier with less requirements like SSL Certification. This will help you build your flask backend routes as you debug your cloud database.
 
 2. File Upload Problems: Verify that the UPLOAD_FOLDER has write permissions and Check file size and allowed extensions
 
 3. Environment Variables Not Loading: Ensure that the  .env file is in the root directory and restart Flask after making changes to .env
+
+## Demo account
+- Run flask --app app seed-demo once to create it. On Render, run it as a daily cron job (next to send-nudges) so the demo resets every day
+- Set DEMO_EMAIL in .env if you want a different address for it
+- The demo is shared by everyone who tries it, so it can't upload files, change the profile or password, or send SMS. Adding someone to the care circle shows the invitation code on screen instead of texting it
+- Every record in it is fictional
 
 ## Care Circle (USSD and SMS)
 In many places, including large parts of the DRC, health programmes that depend on clinics and institutions are hard to rely on, so people end up managing their own care. The care circle builds on the treatment supporter idea used in TB and HIV programmes: someone close to you helps you stay on track.
@@ -109,9 +122,9 @@ Going live in the DRC needs a USSD shortcode agreement with the mobile operators
 - The USSD callback only accepts requests carrying the secret token, and SMS nudges never contain health details
 
 ## User guide and Deployed Solution 
-1. Registration: Create an account with your email and basic information
+1. Registration: Create an account with your email and basic information, or click "Try the demo account" on the home page to look around first
 
-2. Dashboard: Overview of medications, upcoming reminders, and recent activity
+2. Dashboard: Overview of medications, upcoming reminders, and recent activity. New accounts get a getting started guide here that walks through the first five steps
 
 3. Medical History: Add past conditions, surgeries, or hospitalizations
 
