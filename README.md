@@ -65,7 +65,6 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
  SECRET_KEY=your flask secret key
  MONGO_URI= your connection string 
  FLASK_DEBUG=1 (only on your own machine, leave it out in production)
- UPLOAD_FOLDER=optional, where uploaded files are stored (defaults to the uploads folder next to app.py)
 
 5. Run the application to get your web link with:
  python app.py
@@ -77,7 +76,7 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 ## Common errors you might encounter from experience: 
 1. MongoDB Connection Issues: Verify connection string in .env file, If  you can't connect to your cloud database, running local MongoDB is easier with less requirements like SSL Certification. This will help you build your flask backend routes as you debug your cloud database.
 
-2. File Upload Problems: Verify that the UPLOAD_FOLDER has write permissions and Check file size and allowed extensions
+2. File Upload Problems: Check the file size (4 MB max) and allowed extensions (png, jpg, jpeg, pdf). Uploaded files are stored in your MongoDB database, so a failed upload usually means the database connection or the database user needs write access
 
 3. Environment Variables Not Loading: Ensure that the  .env file is in the root directory and restart Flask after making changes to .env
 

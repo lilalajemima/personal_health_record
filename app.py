@@ -2,9 +2,11 @@ from flask import Flask, render_template, session, redirect, request, url_for, f
 from functools import wraps
 import click
 from pymongo import MongoClient
+from gridfs import GridFS
 from passlib.hash import pbkdf2_sha256
 import uuid
 import hmac
+import mimetypes
 import os
 import re
 import secrets
@@ -50,11 +52,8 @@ class MongoJSONProvider(DefaultJSONProvider):
 
 app.json = MongoJSONProvider(app)
 
-# Configure file uploads
-UPLOAD_FOLDER = os.getenv('UPLOAD_FOLDER', os.path.join(app.root_path, 'uploads'))
+# Configure file uploads (files are stored in MongoDB, see save_upload below)
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'pdf'}
-app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 MIN_PASSWORD_LENGTH = 8
 MAX_LOGIN_ATTEMPTS = 5
@@ -63,6 +62,7 @@ LOCKOUT_MINUTES = 15
 # Database setup
 client = MongoClient(os.getenv("MONGO_URI"))
 db = client.kobatela
+uploads_fs = GridFS(db, collection='uploads')
 
 # Collections
 users = db.users
@@ -89,17 +89,28 @@ def save_upload(file, folder):
         return None
     ext = file.filename.rsplit('.', 1)[1].lower()
     filename = f"{uuid.uuid4().hex}.{ext}"
-    directory = os.path.join(app.config['UPLOAD_FOLDER'], folder)
-    os.makedirs(directory, exist_ok=True)
-    file.save(os.path.join(directory, filename))
+    uploads_fs.put(file.stream.read(), filename=filename, folder=folder,
+                   content_type=mimetypes.guess_type(filename)[0] or 'application/octet-stream')
     return filename
 
-def delete_upload(folder, filename):
+def find_upload(folder, filename):
+    """The stored file, or None if it isn't there."""
     if not filename:
-        return
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], folder, secure_filename(filename))
-    if os.path.exists(filepath):
-        os.remove(filepath)
+        return None
+    return uploads_fs.find_one({"filename": secure_filename(filename), "folder": folder})
+
+def delete_upload(folder, filename):
+    stored = find_upload(folder, filename)
+    if stored:
+        uploads_fs.delete(stored._id)
+
+def send_upload(stored, as_attachment=False, download_name=None):
+    return send_file(
+        BytesIO(stored.read()),
+        mimetype=stored.content_type or 'application/octet-stream',
+        as_attachment=as_attachment,
+        download_name=download_name or stored.filename,
+    )
 
 def login_required(f):
     @wraps(f)
@@ -557,10 +568,10 @@ def avatar():
     filename = user.get('avatar') if user else None
     if not filename:
         return redirect(url_for('static', filename='images/default-avatar.svg'))
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'avatars', secure_filename(filename))
-    if not os.path.exists(filepath):
+    stored = find_upload('avatars', secure_filename(filename))
+    if not stored:
         return redirect(url_for('static', filename='images/default-avatar.svg'))
-    return send_file(filepath)
+    return send_upload(stored)
 
 # Medical History Routes
 @app.route('/medical-history')
@@ -738,19 +749,19 @@ def view_medical_history_attachment(entry_id):
         flash('File not found', 'error')
         return redirect(url_for('medical_history_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', entry['filename'])
+    stored = find_upload('medical_history', entry['filename'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('medical_history_list'))
     
     file_ext = entry['filename'].split('.')[-1].lower()
     
     if file_ext in ['png', 'jpg', 'jpeg', 'pdf']:
-        return send_file(filepath)
+        return send_upload(stored)
     else:
-        return send_file(
-            filepath,
+        return send_upload(
+            stored,
             as_attachment=True,
             download_name=os.path.basename(entry['filename'])
         )
@@ -1646,14 +1657,14 @@ def download_medical_history_attachment(entry_id):
         flash('File not found', 'error')
         return redirect(url_for('medical_history_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', entry['filename'])
+    stored = find_upload('medical_history', entry['filename'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('medical_history_list'))
     
-    return send_file(
-        filepath,
+    return send_upload(
+        stored,
         as_attachment=True,
         download_name=os.path.basename(entry['filename'])
     )
@@ -1668,14 +1679,14 @@ def download_lab_report(report_id):
         flash('Report not found', 'error')
         return redirect(url_for('lab_reports_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports', report['filename'])
+    stored = find_upload('lab_reports', report['filename'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('Report file no longer available', 'error')
         return redirect(url_for('lab_reports_list'))
     
-    return send_file(
-        filepath,
+    return send_upload(
+        stored,
         as_attachment=True,
         download_name=f"lab_report_{report['name']}_{report['date'].strftime('%Y%m%d') if report.get('date') else 'nodate'}.{report['filename'].split('.')[-1]}"
     )
@@ -1690,14 +1701,14 @@ def download_vaccine_attachment(vaccine_id):
         flash('File not found', 'error')
         return redirect(url_for('vaccines_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'vaccines', vaccine['attachment'])
+    stored = find_upload('vaccines', vaccine['attachment'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('vaccines_list'))
     
-    return send_file(
-        filepath,
+    return send_upload(
+        stored,
         as_attachment=True,
         download_name=os.path.basename(vaccine['attachment'])
     )
@@ -1712,13 +1723,13 @@ def view_vaccine_attachment(vaccine_id):
         flash('File not found', 'error')
         return redirect(url_for('vaccines_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'vaccines', vaccine['attachment'])
+    stored = find_upload('vaccines', vaccine['attachment'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('vaccines_list'))
     
-    return send_file(filepath)
+    return send_upload(stored)
 
 @app.route('/view/lab-report/<report_id>')
 @login_required
@@ -1730,19 +1741,19 @@ def view_lab_report_attachment(report_id):
         flash('File not found', 'error')
         return redirect(url_for('lab_reports_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports', report['filename'])
+    stored = find_upload('lab_reports', report['filename'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('lab_reports_list'))
     
     file_ext = report['filename'].split('.')[-1].lower()
     
     if file_ext in ['png', 'jpg', 'jpeg', 'pdf']:
-        return send_file(filepath)
+        return send_upload(stored)
     else:
-        return send_file(
-            filepath,
+        return send_upload(
+            stored,
             as_attachment=True,
             download_name=os.path.basename(report['filename'])
         )
@@ -1757,14 +1768,14 @@ def download_medication_attachment(med_id):
         flash('File not found', 'error')
         return redirect(url_for('medications_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medications', medication['attachment'])
+    stored = find_upload('medications', medication['attachment'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('medications_list'))
     
-    return send_file(
-        filepath,
+    return send_upload(
+        stored,
         as_attachment=True,
         download_name=os.path.basename(medication['attachment'])
     )
@@ -1779,18 +1790,18 @@ def view_medication_attachment(med_id):
         flash('File not found', 'error')
         return redirect(url_for('medications_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medications', medication['attachment'])
+    stored = find_upload('medications', medication['attachment'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('medications_list'))
     file_ext = medication['attachment'].split('.')[-1].lower()
     
     if file_ext in ['png', 'jpg', 'jpeg', 'pdf']:
-        return send_file(filepath)
+        return send_upload(stored)
     else:
-        return send_file(
-            filepath,
+        return send_upload(
+            stored,
             as_attachment=True,
             download_name=os.path.basename(medication['attachment'])
         )
@@ -1870,11 +1881,11 @@ def view_emergency_file(filename):
         flash('File not found', 'error')
         return redirect(url_for('emergency_notes'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'emergency', secure_filename(filename))
-    if not os.path.exists(filepath):
+    stored = find_upload('emergency', secure_filename(filename))
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('emergency_notes'))
-    return send_file(filepath)
+    return send_upload(stored)
 
 @app.route('/export/emergency-info')
 @login_required
