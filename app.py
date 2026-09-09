@@ -17,7 +17,8 @@ from flask.json.provider import DefaultJSONProvider
 from bson import ObjectId
 from bson.errors import InvalidId
 from io import BytesIO
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
+from werkzeug.exceptions import RequestEntityTooLarge
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
@@ -38,7 +39,7 @@ app.config.update(
     SESSION_COOKIE_SAMESITE='Lax',
     SESSION_COOKIE_SECURE=not DEBUG,
     PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
-    MAX_CONTENT_LENGTH=10 * 1024 * 1024,
+    MAX_CONTENT_LENGTH=4 * 1024 * 1024,
 )
 csrf = CSRFProtect(app)
 
@@ -124,6 +125,14 @@ def login_required(f):
 @app.errorhandler(InvalidId)
 def invalid_record_id(e):
     flash("Record not found", "error")
+    return redirect(url_for('dashboard'))
+
+@app.errorhandler(RequestEntityTooLarge)
+def file_too_big(e):
+    flash("That file is too big. The limit is 4 MB, try a smaller photo or a compressed PDF.", "error")
+    back = request.referrer
+    if back and urlparse(back).netloc == request.host:
+        return redirect(back)
     return redirect(url_for('dashboard'))
 
 @app.after_request
