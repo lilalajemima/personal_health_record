@@ -32,7 +32,8 @@ load_dotenv()
 DEBUG = os.getenv('FLASK_DEBUG') == '1'
 
 # Initialize Flask app
-app = Flask(__name__)
+# static files live in public/ so vercel serves them straight from its cdn
+app = Flask(__name__, static_folder='public/static')
 app.secret_key = os.environ['SECRET_KEY']
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
