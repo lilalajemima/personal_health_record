@@ -2385,6 +2385,28 @@ def seed_demo_command():
     seed_demo()
     click.echo(f"Demo account ready ({DEMO_EMAIL})")
 
+# Scheduled jobs. Vercel can't run the flask commands above, so its cron calls these
+# instead. They only work when CRON_SECRET is set and sent as a bearer token, which
+# is what Vercel does for you.
+def cron_allowed():
+    secret = os.getenv('CRON_SECRET')
+    if not secret:
+        abort(404)
+    sent = request.headers.get('Authorization', '')
+    if not hmac.compare_digest(sent.encode(), f"Bearer {secret}".encode()):
+        abort(401)
+
+@app.route('/api/cron/nudges')
+def cron_nudges():
+    cron_allowed()
+    return jsonify(nudges_sent=send_nudges())
+
+@app.route('/api/cron/reset-demo')
+def cron_reset_demo():
+    cron_allowed()
+    seed_demo()
+    return jsonify(demo="reset")
+
 
 if __name__ == '__main__':
     app.run(debug=DEBUG)
