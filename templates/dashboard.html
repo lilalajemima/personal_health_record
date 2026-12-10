@@ -66,79 +66,6 @@
             </div>
         </div>
         
-        <!-- AI Health Recommendations -->
-        <div class="card mb-4">
-            <div class="card-header d-flex justify-content-between align-items-center">
-                <h5 class="card-title mb-0">Recommended Health Tests</h5>
-                <button class="btn btn-sm btn-outline-secondary" onclick="refreshRecommendations()">
-                    <i class="fas fa-sync-alt"></i> Refresh
-                </button>
-            </div>
-            <div class="card-body" id="recommendations-container">
-                {% if recommendations %}
-                <div class="alert alert-info">
-                    <i class="fas fa-info-circle me-2"></i>
-                    These AI-generated suggestions are based on your profile 
-                    (Age: {{ session.user.age or 'N/A' }}, 
-                    Gender: {{ session.user.gender or 'N/A' }},
-                    Weight: {{ session.user.weight or 'N/A' }} kg).
-                    Always consult with your healthcare provider.
-                </div>
-                
-                <div class="row">
-                    {% for rec in recommendations %}
-                    <div class="col-md-6 mb-3">
-                        <div class="card h-100">
-                            <div class="card-body">
-                                <div class="d-flex justify-content-between align-items-start mb-2">
-                                    <h6>{{ rec.name }}</h6>
-                                    <span class="badge priority-badge bg-{% if rec.priority == 'high' %}danger{% elif rec.priority == 'medium' %}warning{% else %}info{% endif %}">
-                                        {{ rec.priority|capitalize }}
-                                    </span>
-                                </div>
-                                <p class="text-muted small mb-3">{{ rec.description }}</p>
-                                <div class="d-flex align-items-center mb-2">
-                                    <span class="badge category-badge me-2">
-                                        {{ rec.category|replace('_', ' ')|title }}
-                                    </span>
-                                    <small class="text-primary">
-                                        <i class="fas fa-calendar-alt me-1"></i>
-                                        {{ rec.frequency }}
-                                    </small>
-                                </div>
-                                <button class="btn btn-sm btn-outline-primary w-100 mt-2" 
-                                        onclick="addReminder('{{ rec.name }}')">
-                                    <i class="fas fa-bell me-1"></i> Set Reminder
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                    {% endfor %}
-                </div>
-                {% else %}
-                <div class="text-center py-3">
-                    <i class="fas fa-robot fa-2x text-muted mb-3"></i>
-                    <p>No recommendations available</p>
-                    <p class="text-muted small">
-                        {% if not session.user.age or not session.user.gender %}
-                            Complete your profile to get personalized health test suggestions
-                            <a href="{{ url_for('profile') }}" class="btn btn-sm btn-primary mt-2">
-                                <i class="fas fa-user-edit"></i> Update Profile
-                            </a>
-                        {% else %}
-                            Could not generate recommendations at this time
-                        {% endif %}
-                    </p>
-                </div>
-                {% endif %}
-                
-                <div class="alert alert-warning mt-3">
-                    <i class="fas fa-exclamation-triangle me-2"></i>
-                    <strong>Disclaimer:</strong> AI-generated health recommendations should never replace professional 
-                    medical advice. Always consult with your healthcare provider regarding any tests or treatments.
-                </div>
-            </div>
-        </div>
     </div>
     
     <!-- Upcoming Reminders -->
@@ -212,6 +139,7 @@
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <form method="POST" action="{{ url_for('reminders_create') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="modal-body">
                     <div class="mb-3">
                         <label class="form-label">Title</label>
@@ -236,78 +164,4 @@
     </div>
 </div>
 
-{% endblock %}
-
-{% block extra_js %}
-<script>
-function refreshRecommendations() {
-    const container = document.getElementById('recommendations-container');
-    
-    
-    container.innerHTML = `
-        <div class="text-center py-4">
-            <div class="spinner-border text-primary" role="status">
-                <span class="visually-hidden">Loading...</span>
-            </div>
-            <p class="mt-2">Generating new recommendations...</p>
-        </div>
-    `;
-    
-    
-    fetch('{{ url_for("api_health_recommendations") }}')
-        .then(response => {
-            if (!response.ok) {
-                throw new Error('Network response was not ok');
-            }
-            return response.json();
-        })
-        .then(data => {
-            if (data.success) {
-                
-                window.location.reload();
-            } else {
-                container.innerHTML = `
-                    <div class="alert alert-danger">
-                        <i class="fas fa-exclamation-circle me-2"></i>
-                        ${data.error || 'Could not generate recommendations'}
-                    </div>
-                    <div class="text-center">
-                        <button onclick="window.location.reload()" class="btn btn-primary">
-                            <i class="fas fa-undo"></i> Try Again
-                        </button>
-                    </div>
-                `;
-            }
-        })
-        .catch(error => {
-            container.innerHTML = `
-                <div class="alert alert-danger">
-                    <i class="fas fa-exclamation-circle me-2"></i>
-                    Error: ${error.message || 'Failed to fetch recommendations'}
-                </div>
-                <div class="text-center">
-                    <button onclick="window.location.reload()" class="btn btn-primary">
-                        <i class="fas fa-undo"></i> Try Again
-                    </button>
-                </div>
-            `;
-        });
-}
-
-function addReminder(testName) {
-    const modal = new bootstrap.Modal(document.getElementById('addReminderModal'));
-    const titleInput = document.querySelector('#addReminderModal input[name="title"]');
-    const notesInput = document.querySelector('#addReminderModal textarea[name="notes"]');
-    
-    titleInput.value = `Schedule ${testName} test`;
-    notesInput.value = `Recommended health test: ${testName}\n\nConsult with your doctor about this test.`;
-    
-    const futureDate = new Date();
-    futureDate.setMonth(futureDate.getMonth() + 6);
-    const dateStr = futureDate.toISOString().split('T')[0];
-    document.querySelector('#addReminderModal input[name="due_date"]').value = dateStr;
-    
-    modal.show();
-}
-</script>
 {% endblock %}

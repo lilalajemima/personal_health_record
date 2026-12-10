@@ -81,6 +81,7 @@
                                 </a>
                                 <form method="POST" action="{{ url_for('medications_delete', med_id=med._id) }}"
                                     class="d-inline" onsubmit="return confirm('Delete this medication?');">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                     <button type="submit" class="btn btn-outline-danger" title="Delete">
                                         <i class="fas fa-trash"></i>
                                     </button>

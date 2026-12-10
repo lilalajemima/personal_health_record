@@ -10,7 +10,8 @@
                 <h4 class="card-title mb-0">Edit Vaccine Record</h4>
             </div>
             <div class="card-body">
-                <form method="POST">
+                <form method="POST" enctype="multipart/form-data">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <div class="mb-3">
                         <label class="form-label">Vaccine Name</label>
                         <input type="text" class="form-control" name="name" value="{{ vaccine.name }}" required>
@@ -33,7 +34,7 @@
                     <div class="mb-3">
                         <label class="form-label">Current Attachment</label>
                         <div>
-                            <a href="{{ url_for('static', filename='uploads/vaccines/' + vaccine.attachment) }}" target="_blank">
+                            <a href="{{ url_for('view_vaccine_attachment', vaccine_id=vaccine._id) }}" target="_blank">
                                 <i class="fas fa-file-alt"></i> View Current Attachment
                             </a>
                         </div>

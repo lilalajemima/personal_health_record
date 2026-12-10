@@ -1,6 +1,13 @@
 # Kobatela 
 ## Overview
-Kobatela is a  personal health management web application that allows users to track their medical history, medications, lab reports, vaccinations, and emergency information in one secure place. The system provides tools for managing health records, setting reminders, and generating printable reports.
+Kobatela is a personal electronic health record for people in the Democratic Republic of Congo and other African settings where you cannot count on the health system to keep your records for you. Patients often move between clinics, pharmacies and towns, records stay on paper or with a single facility, and when something goes wrong there is no file to look at. Kobatela puts the record in the hands of the person it belongs to.
+
+Users keep their medical history, medications, lab reports, vaccinations and emergency information in one place, set reminders, and print a summary to take to any clinic. Because many people around them use basic phones, the Care Circle lets a partner, relative, friend or community health worker follow selected parts of the record and check in on missed doses or boosters over USSD and SMS, with no smartphone or internet needed.
+
+### Who it is for
+- Individuals and families who manage their own care because services are far away, interrupted or unaffordable
+- People on long treatments or vaccine schedules who benefit from someone close holding them accountable
+- Anyone who needs to show their history at a new facility, including people who move often or have been displaced
 
 ## Features 
 - User Authentication: Secure signup/login with password hashing
@@ -11,15 +18,16 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 - Emergency Information: Critical health details for emergency situations
 - PDF Export: Generate printable reports for doctors or emergency use
 - Reminders: Set alerts for medications, appointments, and boosters
-- AI Recommendations: Get personalized health screening suggestions based on profile
+- Care Circle: Let a partner, relative or friend see the sections you choose and check in on your reminders from any phone over USSD, with SMS nudges when something is due
 
 ## Technology Stack 
 - Backend
  Python/Flask
  MongoDB (with PyMongo) for database
  Passlib for secure password hashing
+ Flask-WTF for CSRF protection
  ReportLab for PDF generation
- Google Gemini API for AI recommendations
+ Africa's Talking for USSD and SMS
 
 - Frontend
  HTML, CSS, JavaScript
@@ -42,7 +50,7 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 
 ### Local Installation 
 1. Clone the repository and  go to the root directory for this project with: 
- git clone https://github.com/lilalajemima/personal_health_record.git  then cd kobatela
+ git clone https://github.com/lilalajemima/personal_health_record.git  then cd personal_health_record
 
 2. Create and activate a virtual environment with: 
  python -m venv venv then source venv/bin/activate
@@ -53,7 +61,8 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 4. Create a .env file in the root directory( whereby the app.py is ) with your configuration 
  SECRET_KEY=your flask secret key
  MONGO_URI= your connection string 
- GEMINI_API_KEY=your google gemini api key
+ FLASK_DEBUG=1 (only on your own machine, leave it out in production)
+ UPLOAD_FOLDER=optional, where uploaded files are stored (defaults to the uploads folder next to app.py)
 
 5. Run the application to get your web link with:
  python app.py
@@ -61,14 +70,43 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 ## Common errors you might encounter from experience: 
 1. MongoDB Connection Issues: Verify connection string in .env file, If  you can't connect to your cloud database, running local MongoDB is easier with less requirements like SSL Certification. This will help you build your flask backend routes as you debug your cloud database.
 
-2. File Upload Problems: Verify that the  UPLOAD_FOLDER exists and has write permissions and Check file size and allowed extensions
+2. File Upload Problems: Verify that the UPLOAD_FOLDER has write permissions and Check file size and allowed extensions
 
 3. Environment Variables Not Loading: Ensure that the  .env file is in the root directory and restart Flask after making changes to .env
 
-4. AI Recommendation Failures: Verify Gemini API key is valid Check user profile has age and gender filled. Refer to Google's documentation concerning Gemini Implementation
+## Care Circle (USSD and SMS)
+In many places, including large parts of the DRC, health programmes that depend on clinics and institutions are hard to rely on, so people end up managing their own care. The care circle builds on the treatment supporter idea used in TB and HIV programmes: someone close to you helps you stay on track.
 
-## Challenges
-- The AI-powered health recommendation feature is currently experiencing technical issues due to limitations with the Google Gemini API's free tier. While the feature remains accessible in the interface, it frequently returns errors or incomplete suggestions because of strict daily request quotas and response size restrictions.
+- From the Care Circle page you add someone by phone number and choose what they can see (emergency info, vaccines, medications, reminders)
+- They get an SMS with a 6-digit code, dial the USSD code, accept the invitation and set a 4-digit PIN
+- After that they can dial in from any phone, no smartphone or data needed, enter their PIN and see only the sections you shared
+- When a reminder or booster is due they get an SMS nudge (with no health details in it) and can dial in to confirm they checked in with you
+- You see every view and check-in under Recent Activity, can change what each person sees, and can remove anyone at any time
+
+### Trying it with the Africa's Talking simulator
+1. Create a free account at africastalking.com and open the sandbox app
+2. Under USSD, create a service code and set the callback URL to https://your-app-url/ussd?token=your USSD_CALLBACK_TOKEN
+3. Under Settings, generate a sandbox API key
+4. Add these to your .env
+ AT_USERNAME=sandbox
+ AT_API_KEY=your sandbox api key
+ USSD_CODE=the service code you created, for example *384*1234#
+ USSD_CALLBACK_TOKEN=any long random string
+5. Add someone to your care circle using a phone number you will use in the simulator, then open the simulator, enter that number and dial the code
+6. To send nudges for anything due, run: flask --app app send-nudges (on Render, set this up as a daily cron job)
+
+If AT_API_KEY is not set, SMS messages are written to the log instead and the invitation code is shown on screen after you add someone.
+
+Going live in the DRC needs a USSD shortcode agreement with the mobile operators and approval from the regulator, so the simulator is the current scope.
+
+## Security notes
+- Uploaded files are stored outside the static folder and are only served to the signed-in owner
+- Sessions only hold the user id and display name, never health data
+- All forms are protected against CSRF
+- Accounts are locked for 15 minutes after 5 failed login attempts
+- The app refuses to start without a SECRET_KEY
+- Care circle members need a PIN for every USSD session and are locked out for 30 minutes after 3 wrong PINs
+- The USSD callback only accepts requests carrying the secret token, and SMS nudges never contain health details
 
 ## User guide and Deployed Solution 
 1. Registration: Create an account with your email and basic information
@@ -88,6 +126,12 @@ Medical History Tracking: Record and manage past medical conditions, procedures,
 8. PDF Export: Generate printable versions of your health records
 
 - https://kobatelaa.onrender.com/
+
+## Roadmap
+- French, Lingala and Swahili versions of the web app and USSD menus
+- A USSD shortcode agreement with Congolese mobile operators for a live pilot
+- Export to HL7 FHIR so records can move into clinic systems such as DHIS2 Tracker or OpenMRS
+- Offline use for areas with unreliable connectivity
 
 ## Contributor
 Lilala Runiga Jemima 

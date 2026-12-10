@@ -1,32 +1,44 @@
-from flask import Flask, render_template, session, redirect, request, url_for, flash, send_file, jsonify
+from flask import Flask, render_template, session, redirect, request, url_for, flash, send_file, jsonify, abort, Response
 from functools import wraps
+import click
 from pymongo import MongoClient
 from passlib.hash import pbkdf2_sha256
 import uuid
+import hmac
 import os
+import re
+import secrets
 from werkzeug.utils import secure_filename
+from flask_wtf.csrf import CSRFProtect
 from datetime import datetime, timedelta
 from flask.json.provider import DefaultJSONProvider
 from bson import ObjectId
+from bson.errors import InvalidId
 from io import BytesIO
-from reportlab.pdfgen import canvas
+from urllib.parse import quote
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
 from dotenv import load_dotenv
-import json
-import google.generativeai as genai
-from pydantic import BaseModel
-from typing import List, Optional
-from enum import Enum
-from datetime import datetime
+
+from sms import send_sms
 
 # Load environment variables
 load_dotenv()
 
+DEBUG = os.getenv('FLASK_DEBUG') == '1'
+
 # Initialize Flask app
 app = Flask(__name__)
-app.secret_key = os.getenv('SECRET_KEY', b'\xcc^\x91\xea\x17-\xd0W\x03\xa7\xf8J0\xac8\xc5')
+app.secret_key = os.environ['SECRET_KEY']
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=not DEBUG,
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+    MAX_CONTENT_LENGTH=10 * 1024 * 1024,
+)
+csrf = CSRFProtect(app)
 
 class MongoJSONProvider(DefaultJSONProvider):
     def default(self, o):
@@ -39,16 +51,17 @@ class MongoJSONProvider(DefaultJSONProvider):
 app.json = MongoJSONProvider(app)
 
 # Configure file uploads
-UPLOAD_FOLDER = 'static/uploads'
+UPLOAD_FOLDER = os.getenv('UPLOAD_FOLDER', os.path.join(app.root_path, 'uploads'))
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'pdf'}
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
+MIN_PASSWORD_LENGTH = 8
+MAX_LOGIN_ATTEMPTS = 5
+LOCKOUT_MINUTES = 15
+
 # Database setup
-client = MongoClient(
-    os.getenv("MONGO_URI"),
-    tlsAllowInvalidCertificates=True  
-)
+client = MongoClient(os.getenv("MONGO_URI"))
 db = client.kobatela
 
 # Collections
@@ -58,13 +71,29 @@ col_medications = db.medications
 col_vaccines = db.vaccines
 col_lab_reports = db.lab_reports
 col_emergency_notes = db.emergency_notes
-col_family_members = db.family_members
 col_reminders = db.reminders
+col_care_circle = db.care_circle
+col_access_log = db.access_log
 
 # Helper functions
 def allowed_file(filename):
     return '.' in filename and \
            filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+def save_upload(file, folder):
+    ext = file.filename.rsplit('.', 1)[1].lower()
+    filename = f"{uuid.uuid4().hex}.{ext}"
+    directory = os.path.join(app.config['UPLOAD_FOLDER'], folder)
+    os.makedirs(directory, exist_ok=True)
+    file.save(os.path.join(directory, filename))
+    return filename
+
+def delete_upload(folder, filename):
+    if not filename:
+        return
+    filepath = os.path.join(app.config['UPLOAD_FOLDER'], folder, secure_filename(filename))
+    if os.path.exists(filepath):
+        os.remove(filepath)
 
 def login_required(f):
     @wraps(f)
@@ -74,6 +103,18 @@ def login_required(f):
         flash("Please log in to access this page", "error")
         return redirect(url_for('login'))
     return wrap
+
+@app.errorhandler(InvalidId)
+def invalid_record_id(e):
+    flash("Record not found", "error")
+    return redirect(url_for('dashboard'))
+
+@app.after_request
+def security_headers(response):
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['Referrer-Policy'] = 'same-origin'
+    return response
 
 #########################################################################################################################################################################################################################
 class UserService:
@@ -125,7 +166,7 @@ class MedicalHistoryService:
         return col_medical_history.insert_one(entry)
     
     @staticmethod
-    def update(entry_id, user_id, data):
+    def update(entry_id, user_id, data, filename=None):
         updates = {
             "type": data.get('type'),
             "details": data.get('details'),
@@ -133,6 +174,8 @@ class MedicalHistoryService:
             "notes": data.get('notes'),
             "updated_at": datetime.utcnow()
         }
+        if filename is not None:
+            updates['filename'] = filename
         return col_medical_history.update_one(
             {"_id": ObjectId(entry_id),
             "user_id": ObjectId(user_id)},
@@ -146,35 +189,13 @@ class MedicalHistoryService:
             "_id": ObjectId(entry_id),
             "user_id": ObjectId(user_id)
         })
-    
-        if entry and entry.get('filename'):
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', entry['filename'])
-            if os.path.exists(filepath):
-                os.remove(filepath)
+        if entry:
+            delete_upload('medical_history', entry.get('filename'))
     
         return col_medical_history.delete_one({
             "_id": ObjectId(entry_id),
             "user_id": ObjectId(user_id)
         })
-
-class RecommendationPriority(str, Enum):
-    HIGH = "high"
-    MEDIUM = "medium"
-    LOW = "low"
-
-class RecommendationCategory(str, Enum):
-    SCREENING = "screening"
-    BLOOD_TEST = "blood_test"
-    IMAGING = "imaging"
-    PHYSICAL = "physical"
-    VACCINE = "vaccine"
-
-class HealthRecommendation(BaseModel):
-    name: str
-    description: str
-    frequency: str
-    category: RecommendationCategory
-    priority: RecommendationPriority
 
 class MedicationService:
     @staticmethod
@@ -228,12 +249,9 @@ class MedicationService:
             "_id": ObjectId(med_id),
             "user_id": ObjectId(user_id)
         })
-        
-        if medication and medication.get('attachment'):
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medications', medication['attachment'])
-            if os.path.exists(filepath):
-                os.remove(filepath)
-        
+        if medication:
+            delete_upload('medications', medication.get('attachment'))
+
         return col_medications.delete_one({
             "_id": ObjectId(med_id),
             "user_id": ObjectId(user_id)
@@ -241,16 +259,16 @@ class MedicationService:
 
 class User:
     def start_session(self, user):
-        user['_id'] = str(user['_id'])
-        del user['password']
+        session.clear()
+        session.permanent = True
         session['logged_in'] = True
-        session['user'] = user
+        session['user'] = session_user(user)
         return redirect(url_for('dashboard'))
 
     def signup(self):
         user_data = {
-            "name": request.form.get('name', ""),
-            "email": request.form.get('email'),
+            "name": request.form.get('name', "").strip(),
+            "email": (request.form.get('email') or "").strip(),
             "password": request.form.get('password'),
             "age": int(request.form.get('age', 0)) if request.form.get('age') else None,
             "gender": request.form.get('gender'),
@@ -258,6 +276,10 @@ class User:
             "avatar_url": "",
             "role": "user"
         }
+
+        if len(user_data['password'] or "") < MIN_PASSWORD_LENGTH:
+            flash(f"Password must be at least {MIN_PASSWORD_LENGTH} characters", "error")
+            return redirect(url_for('signup'))
 
         if UserService.get_by_email(user_data['email']):
             flash("Email already exists", "error")
@@ -270,13 +292,28 @@ class User:
         return redirect(url_for('signup'))
 
     def login(self):
-        email = request.form.get('email').strip()
-        password = request.form.get('password').strip()
+        email = (request.form.get('email') or "").strip()
+        password = request.form.get('password') or ""
         user = UserService.get_by_email(email)
+
+        if user and user.get('locked_until') and user['locked_until'] > datetime.utcnow():
+            flash(f"Too many failed attempts. Try again in {LOCKOUT_MINUTES} minutes.", "error")
+            return redirect(url_for('login'))
         
         if user and pbkdf2_sha256.verify(password, user['password']):
-            UserService.update(user['_id'], {"last_login": datetime.utcnow()})
+            UserService.update(user['_id'], {
+                "last_login": datetime.utcnow(),
+                "failed_logins": 0,
+                "locked_until": None
+            })
             return self.start_session(user)
+
+        if user:
+            failed = user.get('failed_logins', 0) + 1
+            updates = {"failed_logins": failed}
+            if failed >= MAX_LOGIN_ATTEMPTS:
+                updates = {"failed_logins": 0, "locked_until": datetime.utcnow() + timedelta(minutes=LOCKOUT_MINUTES)}
+            UserService.update(user['_id'], updates)
         
         flash("Invalid credentials", "error")
         return redirect(url_for('login'))
@@ -287,6 +324,13 @@ class User:
         return redirect(url_for('login'))
 
 user_manager = User()
+
+def session_user(user):
+    return {
+        "_id": str(user['_id']),
+        "name": user.get('name', ""),
+        "avatar_url": user.get('avatar_url', "")
+    }
 
 ##################################################################################################################################################################################################################################
 @app.context_processor
@@ -347,12 +391,10 @@ def dashboard():
         "due_date": {"$gte": datetime.utcnow()}
     }).sort("due_date", 1).limit(3))
     
+    today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     next_vaccine = col_vaccines.find_one({
         "user_id": ObjectId(user_id),
-        "$or": [
-            {"booster_due": {"$gte": datetime.utcnow().strftime('%Y-%m-%d')}},
-            {"booster_due": {"$exists": False}}
-        ]
+        "booster_due": {"$gte": today}
     }, sort=[("booster_due", 1)])
     
     recent_lab = col_lab_reports.find_one(
@@ -376,37 +418,67 @@ def profile():
     user = UserService.get_by_id(user_id)
     
     if request.method == 'POST':
-        updates = {
-            "name": request.form.get('name'),
-            "email": request.form.get('email'),
-            "age": int(request.form.get('age')) if request.form.get('age') else None,
-            "weight": float(request.form.get('weight')) if request.form.get('weight') else None,
-            "gender": request.form.get('gender'),
-            "updated_at": datetime.utcnow()
-        }
-        
-        if 'avatar' in request.files:
-            file = request.files['avatar']
-            if file and allowed_file(file.filename):
-                filename = secure_filename(f"{user_id}_{file.filename}")
-                filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'avatars', filename)
-                os.makedirs(os.path.dirname(filepath), exist_ok=True)
-                file.save(filepath)
-                updates['avatar_url'] = f"/static/uploads/avatars/{filename}"
-        
-        if request.form.get('current_password') and request.form.get('new_password'):
-            if pbkdf2_sha256.verify(request.form.get('current_password'), user['password']):
-                updates['password'] = pbkdf2_sha256.hash(request.form.get('new_password'))
-            else:
-                flash("Current password is incorrect", "error")
+        updates = {}
+
+        if 'name' in request.form:
+            email = (request.form.get('email') or "").strip()
+            existing = UserService.get_by_email(email)
+            if existing and existing['_id'] != user['_id']:
+                flash("That email is already used by another account", "error")
+                return redirect(url_for('profile'))
+
+            try:
+                updates.update({
+                    "name": request.form.get('name', "").strip(),
+                    "email": email,
+                    "age": int(request.form.get('age')) if request.form.get('age') else None,
+                    "weight": float(request.form.get('weight')) if request.form.get('weight') else None,
+                    "gender": request.form.get('gender'),
+                })
+            except ValueError:
+                flash("Age and weight must be numbers", "error")
                 return redirect(url_for('profile'))
         
-        UserService.update(user_id, updates)
-        session['user'] = UserService.get_by_id(user_id)
+        file = request.files.get('avatar')
+        if file and allowed_file(file.filename):
+            delete_upload('avatars', user.get('avatar'))
+            filename = save_upload(file, 'avatars')
+            updates['avatar'] = filename
+            updates['avatar_url'] = url_for('avatar', v=filename[:8])
+        
+        if request.form.get('new_password'):
+            new_password = request.form.get('new_password')
+            if not pbkdf2_sha256.verify(request.form.get('current_password') or "", user['password']):
+                flash("Current password is incorrect", "error")
+                return redirect(url_for('profile'))
+            if new_password != request.form.get('confirm_password'):
+                flash("New passwords do not match", "error")
+                return redirect(url_for('profile'))
+            if len(new_password) < MIN_PASSWORD_LENGTH:
+                flash(f"Password must be at least {MIN_PASSWORD_LENGTH} characters", "error")
+                return redirect(url_for('profile'))
+            updates['password'] = pbkdf2_sha256.hash(new_password)
+        
+        if updates:
+            updates['updated_at'] = datetime.utcnow()
+            UserService.update(user_id, updates)
+        session['user'] = session_user(UserService.get_by_id(user_id))
         flash("Profile updated successfully", "success")
         return redirect(url_for('profile'))
     
     return render_template('profile.html', user=user)
+
+@app.route('/avatar')
+@login_required
+def avatar():
+    user = UserService.get_by_id(session['user']['_id'])
+    filename = user.get('avatar') if user else None
+    if not filename:
+        return redirect(url_for('static', filename='images/default-avatar.png'))
+    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'avatars', secure_filename(filename))
+    if not os.path.exists(filepath):
+        return redirect(url_for('static', filename='images/default-avatar.png'))
+    return send_file(filepath)
 
 # Medical History Routes
 @app.route('/medical-history')
@@ -425,17 +497,15 @@ def medical_history_create():
         filename = None
         
         if file and allowed_file(file.filename):
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            # Create medical_history subfolder if it doesn't exist
-            os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history'), exist_ok=True)
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', filename))
+            filename = save_upload(file, 'medical_history')
         
         try:
             MedicalHistoryService.create(user_id, request.form, filename)
             flash('Entry created successfully', 'success')
             return redirect(url_for('medical_history_list'))
-        except Exception as e:
-            flash(f'Error creating entry: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error creating entry')
+            flash('Error creating entry. Please check the details and try again.', 'error')
     
     return render_template('medical_history/create.html')
 
@@ -451,32 +521,17 @@ def medical_history_edit(entry_id):
     
     if request.method == 'POST':
         file = request.files.get('attachment')
-        filename = entry.get('filename')
-        
-        if file and allowed_file(file.filename):
-            
-            if filename:
-                old_filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', filename)
-                if os.path.exists(old_filepath):
-                    os.remove(old_filepath)
-            
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history'), exist_ok=True)
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', filename))
+        new_filename = save_upload(file, 'medical_history') if file and allowed_file(file.filename) else None
         
         try:
-            MedicalHistoryService.update(entry_id, user_id, request.form)
-            
-            if file and allowed_file(file.filename):
-                col_medical_history.update_one(
-                    {"_id": ObjectId(entry_id)},
-                    {"$set": {"filename": filename}}
-                )
-            
+            MedicalHistoryService.update(entry_id, user_id, request.form, new_filename)
+            if new_filename:
+                delete_upload('medical_history', entry.get('filename'))
             flash('Entry updated successfully', 'success')
             return redirect(url_for('medical_history_list'))
-        except Exception as e:
-            flash(f'Error updating entry: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error updating entry')
+            flash('Error updating entry. Please check the details and try again.', 'error')
     
     return render_template('medical_history/edit.html', entry=entry)
 
@@ -510,17 +565,15 @@ def medications_create():
         filename = None
         
         if file and allowed_file(file.filename):
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            # Create medications subfolder if it doesn't exist
-            os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'medications'), exist_ok=True)
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'medications', filename))
+            filename = save_upload(file, 'medications')
         
         try:
             MedicationService.create(user_id, request.form, filename)
             flash('Medication added successfully', 'success')
             return redirect(url_for('medications_list'))
-        except Exception as e:
-            flash(f'Error adding medication: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error adding medication')
+            flash('Error adding medication. Please check the details and try again.', 'error')
     
     return render_template('medications/create.html')
 
@@ -536,26 +589,17 @@ def medications_edit(med_id):
     
     if request.method == 'POST':
         file = request.files.get('attachment')
-        filename = medication.get('attachment')
-        
-        if file and allowed_file(file.filename):
-            # Delete old file if it exists
-            if filename:
-                old_filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medications', filename)
-                if os.path.exists(old_filepath):
-                    os.remove(old_filepath)
-            
-            # Save new file
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'medications'), exist_ok=True)
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'medications', filename))
+        new_filename = save_upload(file, 'medications') if file and allowed_file(file.filename) else None
         
         try:
-            MedicationService.update(med_id, user_id, request.form, filename)
+            MedicationService.update(med_id, user_id, request.form, new_filename)
+            if new_filename:
+                delete_upload('medications', medication.get('attachment'))
             flash('Medication updated successfully', 'success')
             return redirect(url_for('medications_list'))
-        except Exception as e:
-            flash(f'Error updating medication: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error updating medication')
+            flash('Error updating medication. Please check the details and try again.', 'error')
     
     return render_template('medications/edit.html', medication=medication)
 
@@ -599,8 +643,8 @@ def api_medical_history_create():
             'message': 'Entry created',
             'id': str(result.inserted_id)
         }), 201
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({'success': False, 'error': 'Invalid data'}), 400
 
 @app.route('/view/medical-history/<entry_id>')
 @login_required
@@ -654,13 +698,16 @@ class VaccineService:
         return col_vaccines.insert_one(vaccine)
     
     @staticmethod
-    def update(vaccine_id, user_id, data):
+    def update(vaccine_id, user_id, data, filename=None):
         updates = {
             "name": data.get('name'),
             "date": datetime.strptime(data.get('date'), '%Y-%m-%d') if data.get('date') else None,
             "booster_due": datetime.strptime(data.get('booster_due'), '%Y-%m-%d') if data.get('booster_due') else None,
+            "nudged_at": None,
             "updated_at": datetime.utcnow()
         }
+        if filename is not None:
+            updates['attachment'] = filename
         return col_vaccines.update_one(
             {"_id": ObjectId(vaccine_id),
             "user_id": ObjectId(user_id)},
@@ -669,6 +716,9 @@ class VaccineService:
     
     @staticmethod
     def delete(vaccine_id, user_id):
+        vaccine = VaccineService.get_by_id(vaccine_id, user_id)
+        if vaccine:
+            delete_upload('vaccines', vaccine.get('attachment'))
         return col_vaccines.delete_one({
             "_id": ObjectId(vaccine_id),
             "user_id": ObjectId(user_id)
@@ -700,7 +750,7 @@ class LabReportService:
         return col_lab_reports.insert_one(report)
     
     @staticmethod
-    def update(report_id, user_id, data):
+    def update(report_id, user_id, data, filename=None):
         updates = {
             "name": data.get('name'),
             "test_type": data.get('test_type'),
@@ -708,6 +758,8 @@ class LabReportService:
             "notes": data.get('notes'),
             "updated_at": datetime.utcnow()
         }
+        if filename is not None:
+            updates['filename'] = filename
         return col_lab_reports.update_one(
             {"_id": ObjectId(report_id),
             "user_id": ObjectId(user_id)},
@@ -716,6 +768,9 @@ class LabReportService:
     
     @staticmethod
     def delete(report_id, user_id):
+        report = LabReportService.get_by_id(report_id, user_id)
+        if report:
+            delete_upload('lab_reports', report.get('filename'))
         return col_lab_reports.delete_one({
             "_id": ObjectId(report_id),
             "user_id": ObjectId(user_id)
@@ -760,9 +815,7 @@ class EmergencyNotesService:
             {"$pull": {"files": filename}}
         )
         if result.modified_count > 0:
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'emergency', filename)
-            if os.path.exists(filepath):
-                os.remove(filepath)
+            delete_upload('emergency', filename)
             return True
         return False
 
@@ -804,6 +857,7 @@ class ReminderService:
             "title": data.get('title'),
             "due_date": datetime.strptime(data.get('due_date'), '%Y-%m-%d') if data.get('due_date') else None,
             "notes": data.get('notes'),
+            "nudged_at": None,
             "updated_at": datetime.utcnow()
         }
         return col_reminders.update_one(
@@ -836,15 +890,15 @@ def vaccines_create():
         filename = None
         
         if file and allowed_file(file.filename):
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'vaccines', filename))
+            filename = save_upload(file, 'vaccines')
         
         try:
             VaccineService.create(user_id, request.form, filename)
             flash('Vaccine record added successfully', 'success')
             return redirect(url_for('vaccines_list'))
-        except Exception as e:
-            flash(f'Error adding vaccine: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error adding vaccine')
+            flash('Error adding vaccine. Please check the details and try again.', 'error')
     
     return render_template('vaccines/create.html')
 
@@ -859,12 +913,17 @@ def vaccines_edit(vaccine_id):
         return redirect(url_for('vaccines_list'))
     
     if request.method == 'POST':
+        file = request.files.get('attachment')
+        new_filename = save_upload(file, 'vaccines') if file and allowed_file(file.filename) else None
         try:
-            VaccineService.update(vaccine_id, user_id, request.form)
+            VaccineService.update(vaccine_id, user_id, request.form, new_filename)
+            if new_filename:
+                delete_upload('vaccines', vaccine.get('attachment'))
             flash('Vaccine record updated successfully', 'success')
             return redirect(url_for('vaccines_list'))
-        except Exception as e:
-            flash(f'Error updating vaccine: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error updating vaccine')
+            flash('Error updating vaccine. Please check the details and try again.', 'error')
     
     return render_template('vaccines/edit.html', vaccine=vaccine)
 
@@ -888,19 +947,7 @@ def lab_reports_list():
     user_id = session['user']['_id']
     reports = LabReportService.get_all(user_id)
     
-    user = UserService.get_by_id(user_id)
-    suggestions = []
-    
-    if user.get('age') and user.get('gender'):
-        try:
-            model = genai.GenerativeModel('gemini-pro')
-            prompt = f"Suggest health tests for {user['age']} year old {user['gender']}"
-            response = model.generate_content(prompt)
-            suggestions = json.loads(response.text).get('suggestions', [])
-        except Exception as e:
-            print(f"AI suggestion error: {e}")
-    
-    return render_template('lab_reports/list.html', reports=reports, suggestions=suggestions)
+    return render_template('lab_reports/list.html', reports=reports)
 
 @app.route('/lab-reports/create', methods=['GET', 'POST'])
 @login_required
@@ -911,17 +958,15 @@ def lab_reports_create():
         filename = None
         
         if file and allowed_file(file.filename):
-            filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-            #
-            os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports'), exist_ok=True)
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports', filename))
+            filename = save_upload(file, 'lab_reports')
         
         try:
             LabReportService.create(user_id, request.form, filename)
             flash('Lab report uploaded successfully', 'success')
             return redirect(url_for('lab_reports_list'))
-        except Exception as e:
-            flash(f'Error uploading lab report: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error uploading lab report')
+            flash('Error uploading lab report. Please check the details and try again.', 'error')
     
     return render_template('lab_reports/create.html')
 
@@ -949,32 +994,17 @@ def lab_reports_edit(report_id):
         return redirect(url_for('lab_reports_list'))
     
     if request.method == 'POST':
+        file = request.files.get('report_file')
+        new_filename = save_upload(file, 'lab_reports') if file and allowed_file(file.filename) else None
         try:
-            file = request.files.get('report_file')
-            filename = report.get('filename')
-            
-            if file and allowed_file(file.filename):
-                if filename:
-                    old_filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports', filename)
-                    if os.path.exists(old_filepath):
-                        os.remove(old_filepath)
-                
-                filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-                os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports'), exist_ok=True)
-                file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports', filename))
-            
-            LabReportService.update(report_id, user_id, request.form)
-            
-            if file and allowed_file(file.filename):
-                col_lab_reports.update_one(
-                    {"_id": ObjectId(report_id)},
-                    {"$set": {"filename": filename}}
-                )
-            
+            LabReportService.update(report_id, user_id, request.form, new_filename)
+            if new_filename:
+                delete_upload('lab_reports', report.get('filename'))
             flash('Lab report updated successfully', 'success')
             return redirect(url_for('lab_reports_list'))
-        except Exception as e:
-            flash(f'Error updating lab report: {str(e)}', 'error')
+        except Exception:
+            app.logger.exception('Error updating lab report')
+            flash('Error updating lab report. Please check the details and try again.', 'error')
     
     return render_template('lab_reports/edit.html', report=report)
 
@@ -994,8 +1024,9 @@ def reminders_create():
     try:
         ReminderService.create(user_id, request.form)
         flash('Reminder set successfully', 'success')
-    except Exception as e:
-        flash(f'Error setting reminder: {str(e)}', 'error')
+    except Exception:
+        app.logger.exception('Error setting reminder')
+        flash('Error setting reminder. Please check the details and try again.', 'error')
     
     return redirect(request.referrer or url_for('dashboard'))
 
@@ -1019,8 +1050,9 @@ def reminders_update(reminder_id):
     try:
         ReminderService.update(reminder_id, user_id, request.form)
         flash('Reminder updated successfully', 'success')
-    except Exception as e:
-        flash(f'Error updating reminder: {str(e)}', 'error')
+    except Exception:
+        app.logger.exception('Error updating reminder')
+        flash('Error updating reminder. Please check the details and try again.', 'error')
     
     return redirect(url_for('reminders_list'))
 
@@ -1067,21 +1099,6 @@ def api_emergency_notes():
             'allergies': notes.get('allergies') if notes else None,
             'emergency_contacts': notes.get('emergency_contacts') if notes else None
         }
-    })
-
-@app.route('/api/family-members', methods=['GET'])
-@login_required
-def api_family_members():
-    user_id = session['user']['_id']
-    members = FamilyMemberService.get_all(user_id)
-    return jsonify({
-        'success': True,
-        'data': [{
-            '_id': str(m['_id']),
-            'name': m['name'],
-            'relation': m['relation'],
-            'access_level': m['access_level']
-        } for m in members]
     })
 
 @app.route('/api/reminders', methods=['GET'])
@@ -1603,6 +1620,24 @@ def download_vaccine_attachment(vaccine_id):
         download_name=os.path.basename(vaccine['attachment'])
     )
 
+@app.route('/view/vaccine/<vaccine_id>')
+@login_required
+def view_vaccine_attachment(vaccine_id):
+    user_id = session['user']['_id']
+    vaccine = VaccineService.get_by_id(vaccine_id, user_id)
+    
+    if not vaccine or not vaccine.get('attachment'):
+        flash('File not found', 'error')
+        return redirect(url_for('vaccines_list'))
+    
+    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'vaccines', vaccine['attachment'])
+    
+    if not os.path.exists(filepath):
+        flash('File no longer available', 'error')
+        return redirect(url_for('vaccines_list'))
+    
+    return send_file(filepath)
+
 @app.route('/view/lab-report/<report_id>')
 @login_required
 def view_lab_report_attachment(report_id):
@@ -1678,76 +1713,6 @@ def view_medication_attachment(med_id):
             download_name=os.path.basename(medication['attachment'])
         )
 
-@app.route('/api/health-recommendations')
-@login_required
-def api_health_recommendations():
-    user_id = session['user']['_id']
-    user = UserService.get_by_id(user_id)
-    
-    if not user.get('age') or not user.get('gender'):
-        return jsonify({
-            'success': False, 
-            'error': 'Please complete your profile to get recommendations'
-        })
-    
-    try:
-        genai.configure(api_key=os.getenv('GEMINI_API_KEY'))
-        model = genai.GenerativeModel('gemini-1.5-pro-latest')
-        
-        prompt = f"""
-        As a medical expert, suggest personalized health screening tests for:
-        - Age: {user['age']}
-        - Gender: {user.get('gender', 'unknown')}
-        - Weight: {user.get('weight', 'unknown')} kg
-        
-        For each recommendation, provide:
-        - Clear test name
-        - Brief medical justification
-        - Recommended frequency
-        - Appropriate category (from: {[e.value for e in RecommendationCategory]})
-        - Priority level (high/medium/low)
-        """
-        
-        response = model.generate_content(
-            prompt,
-            generation_config={
-                "response_mime_type": "application/json",
-                "response_schema": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "name": {"type": "string"},
-                            "description": {"type": "string"},
-                            "frequency": {"type": "string"},
-                            "category": {"type": "string", "enum": [e.value for e in RecommendationCategory]},
-                            "priority": {"type": "string", "enum": [e.value for e in RecommendationPriority]}
-                        },
-                        "required": ["name", "description", "frequency", "category", "priority"]
-                    }
-                }
-            }
-        )
-        
-        try:
-            recommendations = [HealthRecommendation(**rec) for rec in response.parsed]
-            return jsonify({
-                'success': True,
-                'recommendations': [rec.dict() for rec in recommendations]
-            })
-        except Exception as e:
-            return jsonify({
-                'success': False,
-                'error': f'Failed to parse recommendations: {str(e)}',
-                'raw_response': response.text
-            })
-            
-    except Exception as e:
-        return jsonify({
-            'success': False, 
-            'error': str(e)
-        })
-
 @app.route('/emergency-notes/delete-file', methods=['POST'])
 @login_required
 def emergency_notes_delete_file():
@@ -1787,7 +1752,7 @@ This information should be used in case of emergency by medical personnel.
 --
 Sent via Kobatela Health"""
     
-    mailto_link = f"mailto:{email}?subject={subject}&body={body}"
+    mailto_link = f"mailto:{quote(email)}?subject={quote(subject)}&body={quote(body)}"
     
     flash(f'Click to share your emergency info with {email}', 'success')
     return render_template('emergency_notes/view.html', 
@@ -1805,16 +1770,27 @@ def emergency_notes():
         if 'files' in request.files:
             for file in request.files.getlist('files'):
                 if file and allowed_file(file.filename):
-                    filename = secure_filename(f"{user_id}_{datetime.now().timestamp()}.{file.filename.rsplit('.', 1)[1].lower()}")
-                    os.makedirs(os.path.join(app.config['UPLOAD_FOLDER'], 'emergency'), exist_ok=True)
-                    file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'emergency', filename))
-                    files.append(filename)
+                    files.append(save_upload(file, 'emergency'))
         
         EmergencyNotesService.create_or_update(user_id, request.form, files)
         flash('Emergency information updated successfully', 'success')
         return redirect(url_for('emergency_notes'))
     
     return render_template('emergency_notes/view.html', notes=notes)
+
+@app.route('/emergency-notes/file/<filename>')
+@login_required
+def view_emergency_file(filename):
+    notes = EmergencyNotesService.get(session['user']['_id'])
+    if not notes or filename not in notes.get('files', []):
+        flash('File not found', 'error')
+        return redirect(url_for('emergency_notes'))
+    
+    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'emergency', secure_filename(filename))
+    if not os.path.exists(filepath):
+        flash('File no longer available', 'error')
+        return redirect(url_for('emergency_notes'))
+    return send_file(filepath)
 
 @app.route('/export/emergency-info')
 @login_required
@@ -1829,5 +1805,383 @@ def export_emergency_info():
         mimetype='application/pdf'
     )
 
+SHAREABLE_SECTIONS = {
+    'emergency': 'Emergency info',
+    'vaccines': 'Vaccines',
+    'medications': 'Medications',
+    'reminders': 'Reminders',
+}
+RELATIONSHIPS = ['Partner', 'Parent', 'Child', 'Sibling', 'Friend', 'Community health worker', 'Other']
+USSD_CODE = os.getenv('USSD_CODE', '*384*1234#')
+INVITE_DAYS = 7
+MAX_PIN_ATTEMPTS = 3
+USSD_SCREEN_LIMIT = 180
+
+def normalize_phone(phone):
+    phone = re.sub(r'[\s\-()]', '', phone or '')
+    if phone.startswith('00'):
+        phone = '+' + phone[2:]
+    return phone if re.fullmatch(r'\+\d{9,15}', phone) else None
+
+def first_name(user):
+    return (user.get('name') or 'Your contact').split()[0]
+
+class CareCircleService:
+    @staticmethod
+    def get_all(owner_id):
+        return list(col_care_circle.find({
+            "owner_id": ObjectId(owner_id),
+            "status": {"$ne": "revoked"}
+        }).sort("created_at", -1))
+
+    @staticmethod
+    def get_by_id(member_id, owner_id):
+        return col_care_circle.find_one({
+            "_id": ObjectId(member_id),
+            "owner_id": ObjectId(owner_id)
+        })
+
+    @staticmethod
+    def for_phone(phone, status):
+        return list(col_care_circle.find({"phone": phone, "status": status}).sort("created_at", 1))
+
+    @staticmethod
+    def add(owner_id, name, phone, relationship, sections, nudges):
+        code = f"{secrets.randbelow(10**6):06d}"
+        member = {
+            "owner_id": ObjectId(owner_id),
+            "name": name,
+            "phone": phone,
+            "relationship": relationship,
+            "sections": sections,
+            "nudges": nudges,
+            "status": "invited",
+            "invite_hash": pbkdf2_sha256.hash(code),
+            "invite_expires": datetime.utcnow() + timedelta(days=INVITE_DAYS),
+            "failed_pins": 0,
+            "created_at": datetime.utcnow()
+        }
+        col_care_circle.insert_one(member)
+        return member, code
+
+    @staticmethod
+    def update(member_id, owner_id, sections, nudges):
+        return col_care_circle.update_one(
+            {"_id": ObjectId(member_id), "owner_id": ObjectId(owner_id)},
+            {"$set": {"sections": sections, "nudges": nudges, "updated_at": datetime.utcnow()}}
+        )
+
+    @staticmethod
+    def revoke(member_id, owner_id):
+        return col_care_circle.update_one(
+            {"_id": ObjectId(member_id), "owner_id": ObjectId(owner_id)},
+            {"$set": {"status": "revoked", "pin_hash": None, "revoked_at": datetime.utcnow()}}
+        )
+
+    @staticmethod
+    def match_invite(phone, code):
+        for member in CareCircleService.for_phone(phone, "invited"):
+            if member['invite_expires'] > datetime.utcnow() and pbkdf2_sha256.verify(code, member['invite_hash']):
+                return member
+        return None
+
+    @staticmethod
+    def accept(member, pin):
+        col_care_circle.update_one(
+            {"_id": member['_id']},
+            {"$set": {
+                "status": "active",
+                "pin_hash": pbkdf2_sha256.hash(pin),
+                "invite_hash": None,
+                "accepted_at": datetime.utcnow()
+            }}
+        )
+
+    @staticmethod
+    def check_pin(member, pin):
+        if member.get('locked_until') and member['locked_until'] > datetime.utcnow():
+            return False
+        if member.get('pin_hash') and pbkdf2_sha256.verify(pin, member['pin_hash']):
+            if member.get('failed_pins'):
+                col_care_circle.update_one({"_id": member['_id']}, {"$set": {"failed_pins": 0}})
+            return True
+
+        failed = member.get('failed_pins', 0) + 1
+        updates = {"failed_pins": failed}
+        if failed >= MAX_PIN_ATTEMPTS:
+            updates = {"failed_pins": 0, "locked_until": datetime.utcnow() + timedelta(minutes=30)}
+        col_care_circle.update_one({"_id": member['_id']}, {"$set": updates})
+        return False
+
+    @staticmethod
+    def log(member, action, section=None):
+        col_access_log.insert_one({
+            "owner_id": member['owner_id'],
+            "member_id": member['_id'],
+            "member_name": member['name'],
+            "action": action,
+            "section": section,
+            "channel": "ussd",
+            "at": datetime.utcnow()
+        })
+
+    @staticmethod
+    def activity(owner_id, limit=20):
+        return list(col_access_log.find({"owner_id": ObjectId(owner_id)}).sort("at", -1).limit(limit))
+
+def sections_from_form(form):
+    return [key for key in SHAREABLE_SECTIONS if form.get(f'section_{key}')]
+
+@app.route('/care-circle')
+@login_required
+def care_circle():
+    user_id = session['user']['_id']
+    return render_template('care_circle/list.html',
+        members=CareCircleService.get_all(user_id),
+        activity=CareCircleService.activity(user_id),
+        sections=SHAREABLE_SECTIONS,
+        relationships=RELATIONSHIPS,
+        ussd_code=USSD_CODE
+    )
+
+@app.route('/care-circle/add', methods=['POST'])
+@login_required
+def care_circle_add():
+    user_id = session['user']['_id']
+    name = request.form.get('name', '').strip()
+    phone = normalize_phone(request.form.get('phone'))
+    sections = sections_from_form(request.form)
+
+    if not name or not phone:
+        flash('Enter a name and a phone number with country code, for example +243812345678', 'error')
+        return redirect(url_for('care_circle'))
+    if not sections:
+        flash('Choose at least one section to share', 'error')
+        return redirect(url_for('care_circle'))
+    if col_care_circle.find_one({"owner_id": ObjectId(user_id), "phone": phone, "status": {"$ne": "revoked"}}):
+        flash('This number is already in your care circle', 'error')
+        return redirect(url_for('care_circle'))
+
+    member, code = CareCircleService.add(
+        user_id, name, phone,
+        request.form.get('relationship', 'Other'),
+        sections,
+        bool(request.form.get('nudges'))
+    )
+    owner = UserService.get_by_id(user_id)
+    send_sms(phone, f"{first_name(owner)} added you to their Kobatela care circle. "
+                    f"Dial {USSD_CODE}, choose 1 and enter code {code}. The code expires in {INVITE_DAYS} days.")
+    flash(f'Invitation sent to {name}. If the SMS does not arrive, give them this code: {code}', 'success')
+    return redirect(url_for('care_circle'))
+
+@app.route('/care-circle/<member_id>/update', methods=['POST'])
+@login_required
+def care_circle_update(member_id):
+    user_id = session['user']['_id']
+    sections = sections_from_form(request.form)
+    if not sections:
+        flash('Choose at least one section, or remove this person instead', 'error')
+        return redirect(url_for('care_circle'))
+
+    CareCircleService.update(member_id, user_id, sections, bool(request.form.get('nudges')))
+    flash('Sharing updated', 'success')
+    return redirect(url_for('care_circle'))
+
+@app.route('/care-circle/<member_id>/revoke', methods=['POST'])
+@login_required
+def care_circle_revoke(member_id):
+    user_id = session['user']['_id']
+    if CareCircleService.revoke(member_id, user_id).modified_count:
+        flash('Access removed', 'success')
+    else:
+        flash('Person not found', 'error')
+    return redirect(url_for('care_circle'))
+
+def ussd_screen(title, lines, prefix="END", footer=None):
+    limit = USSD_SCREEN_LIMIT - (len(footer) + 1 if footer else 0)
+    body = title
+    for line in lines:
+        if len(body) + len(line) + 1 > limit:
+            break
+        body += "\n" + line
+    if footer:
+        body += "\n" + footer
+    return f"{prefix} {body}"
+
+def due_reminders(owner_id):
+    now = datetime.utcnow()
+    return list(col_reminders.find({
+        "user_id": owner_id,
+        "due_date": {"$gte": now - timedelta(days=30), "$lte": now + timedelta(days=7)}
+    }).sort("due_date", 1).limit(3))
+
+def ussd_section(member, owner, section):
+    owner_id = owner['_id']
+    name = first_name(owner)
+
+    if section == 'emergency':
+        notes = col_emergency_notes.find_one({"user_id": owner_id}) or {}
+        return ussd_screen(f"{name}: emergency info", [
+            f"Blood type: {notes.get('blood_type') or 'not set'}",
+            f"Allergies: {notes.get('allergies') or 'none listed'}",
+            f"Conditions: {notes.get('medical_conditions') or 'none listed'}",
+        ])
+
+    if section == 'vaccines':
+        vaccines = list(col_vaccines.find({"user_id": owner_id, "booster_due": {"$ne": None}}).sort("booster_due", 1).limit(4))
+        lines = [
+            f"{v['name']}: {v['booster_due'].strftime('%d %b %Y')}{' OVERDUE' if v['booster_due'] < datetime.utcnow() else ''}"
+            for v in vaccines
+        ]
+        return ussd_screen(f"{name}: boosters due", lines or ["No boosters due"])
+
+    if section == 'medications':
+        meds = list(col_medications.find({"user_id": owner_id}).sort("created_at", -1).limit(4))
+        lines = [f"{m['name']} {m.get('dosage') or ''}, {m.get('frequency') or ''}".strip(', ') for m in meds]
+        return ussd_screen(f"{name}: medications", lines or ["No medications listed"])
+
+    reminders = due_reminders(owner_id)
+    if not reminders:
+        return ussd_screen(f"{name}: reminders", ["Nothing due this week"])
+    lines = [f"{r['title']}: {r['due_date'].strftime('%d %b')}" for r in reminders]
+    return ussd_screen(f"{name}: due soon", lines, prefix="CON", footer="1. I checked in with them")
+
+def ussd_accept(phone, steps):
+    if not CareCircleService.for_phone(phone, "invited"):
+        return "END There is no pending invitation for this number."
+    if not steps:
+        return "CON Enter the 6-digit code from your SMS"
+
+    member = CareCircleService.match_invite(phone, steps[0])
+    if not member:
+        return "END That code is wrong or has expired."
+    owner = UserService.get_by_id(member['owner_id'])
+
+    if len(steps) == 1:
+        return f"CON {first_name(owner)} invited you to their care circle.\nChoose a 4-digit PIN"
+    pin = steps[1]
+    if not re.fullmatch(r'\d{4}', pin):
+        return "END Your PIN must be 4 digits. Dial again to retry."
+    if len(steps) == 2:
+        return "CON Enter the PIN again"
+    if steps[2] != pin:
+        return "END The PINs did not match. Dial again to retry."
+
+    CareCircleService.accept(member, pin)
+    CareCircleService.log(member, "joined")
+    return f"END You are now in {first_name(owner)}'s care circle. Dial again and choose 2 to see what they share."
+
+def ussd_support(phone, steps):
+    members = CareCircleService.for_phone(phone, "active")
+    if not members:
+        return "END You are not in anyone's care circle yet."
+
+    owners = {m['_id']: UserService.get_by_id(m['owner_id']) for m in members}
+    if not steps:
+        return ussd_screen("Choose a person:", [
+            f"{i}. {first_name(owners[m['_id']])}" for i, m in enumerate(members, 1)
+        ], prefix="CON")
+
+    if not steps[0].isdigit() or not 1 <= int(steps[0]) <= len(members):
+        return "END Invalid choice."
+    member = members[int(steps[0]) - 1]
+    owner = owners[member['_id']]
+
+    if len(steps) == 1:
+        return "CON Enter your PIN"
+    if not CareCircleService.check_pin(member, steps[1]):
+        return "END Wrong PIN, or too many attempts. Try again later."
+
+    allowed = [key for key in SHAREABLE_SECTIONS if key in member.get('sections', [])]
+    if len(steps) == 2:
+        return ussd_screen(first_name(owner), [
+            f"{i}. {SHAREABLE_SECTIONS[key]}" for i, key in enumerate(allowed, 1)
+        ], prefix="CON")
+
+    if not steps[2].isdigit() or not 1 <= int(steps[2]) <= len(allowed):
+        return "END Invalid choice."
+    section = allowed[int(steps[2]) - 1]
+
+    if len(steps) == 3:
+        CareCircleService.log(member, "viewed", section)
+        return ussd_section(member, owner, section)
+
+    if section == 'reminders' and steps[3] == '1':
+        for reminder in due_reminders(owner['_id']):
+            col_reminders.update_one(
+                {"_id": reminder['_id']},
+                {"$push": {"check_ins": {"member_id": member['_id'], "name": member['name'], "at": datetime.utcnow()}}}
+            )
+        CareCircleService.log(member, "checked_in", section)
+        return f"END Thank you. {first_name(owner)} will see that you checked in."
+    return "END Invalid choice."
+
+@app.route('/ussd', methods=['POST'])
+@csrf.exempt
+def ussd():
+    token = os.getenv('USSD_CALLBACK_TOKEN')
+    if not token or not hmac.compare_digest(request.args.get('token', ''), token):
+        abort(403)
+
+    phone = normalize_phone(request.form.get('phoneNumber'))
+    text = request.form.get('text', '')
+    steps = text.split('*') if text else []
+
+    if not phone:
+        reply = "END Your number could not be read."
+    elif not steps:
+        reply = "CON Kobatela care circle\n1. Accept an invitation\n2. People I support"
+    elif steps[0] == '1':
+        reply = ussd_accept(phone, steps[1:])
+    elif steps[0] == '2':
+        reply = ussd_support(phone, steps[1:])
+    else:
+        reply = "END Invalid choice."
+    return Response(reply, mimetype='text/plain')
+
+def send_nudges():
+    now = datetime.utcnow()
+    sent = 0
+    supporters = col_care_circle.find({"status": "active", "nudges": True})
+
+    by_owner = {}
+    for member in supporters:
+        by_owner.setdefault(member['owner_id'], []).append(member)
+
+    for owner_id, members in by_owner.items():
+        owner = UserService.get_by_id(owner_id)
+        if not owner:
+            continue
+
+        due = []
+        if any('reminders' in m['sections'] for m in members):
+            due += [("reminders", r) for r in col_reminders.find({
+                "user_id": owner_id,
+                "due_date": {"$gte": now - timedelta(days=3), "$lte": now + timedelta(days=1)},
+                "nudged_at": None
+            })]
+        if any('vaccines' in m['sections'] for m in members):
+            due += [("vaccines", v) for v in col_vaccines.find({
+                "user_id": owner_id,
+                "booster_due": {"$gte": now - timedelta(days=30), "$lte": now + timedelta(days=3)},
+                "nudged_at": None
+            })]
+
+        for section, item in due:
+            date = item.get('due_date') or item.get('booster_due')
+            message = (f"Kobatela: {first_name(owner)} has a health task due on {date.strftime('%d %b')}. "
+                       f"Dial {USSD_CODE} to see it and check in with them.")
+            for member in members:
+                if section in member['sections'] and send_sms(member['phone'], message):
+                    sent += 1
+            collection = col_reminders if section == 'reminders' else col_vaccines
+            collection.update_one({"_id": item['_id']}, {"$set": {"nudged_at": now}})
+    return sent
+
+@app.cli.command('send-nudges')
+def send_nudges_command():
+    click.echo(f"Sent {send_nudges()} nudges")
+
+
 if __name__ == '__main__':
-    app.run(debug=True)
+    app.run(debug=DEBUG)
