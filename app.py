@@ -2,9 +2,11 @@ from flask import Flask, render_template, session, redirect, request, url_for, f
 from functools import wraps
 import click
 from pymongo import MongoClient
+from gridfs import GridFS
 from passlib.hash import pbkdf2_sha256
 import uuid
 import hmac
+import mimetypes
 import os
 import re
 import secrets
@@ -15,7 +17,8 @@ from flask.json.provider import DefaultJSONProvider
 from bson import ObjectId
 from bson.errors import InvalidId
 from io import BytesIO
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
+from werkzeug.exceptions import RequestEntityTooLarge
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
@@ -29,14 +32,15 @@ load_dotenv()
 DEBUG = os.getenv('FLASK_DEBUG') == '1'
 
 # Initialize Flask app
-app = Flask(__name__)
+# static files live in public/ so vercel serves them straight from its cdn
+app = Flask(__name__, static_folder='public/static')
 app.secret_key = os.environ['SECRET_KEY']
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',
     SESSION_COOKIE_SECURE=not DEBUG,
     PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
-    MAX_CONTENT_LENGTH=10 * 1024 * 1024,
+    MAX_CONTENT_LENGTH=4 * 1024 * 1024,
 )
 csrf = CSRFProtect(app)
 
@@ -50,11 +54,8 @@ class MongoJSONProvider(DefaultJSONProvider):
 
 app.json = MongoJSONProvider(app)
 
-# Configure file uploads
-UPLOAD_FOLDER = os.getenv('UPLOAD_FOLDER', os.path.join(app.root_path, 'uploads'))
+# Configure file uploads (files are stored in MongoDB, see save_upload below)
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'pdf'}
-app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 MIN_PASSWORD_LENGTH = 8
 MAX_LOGIN_ATTEMPTS = 5
@@ -63,6 +64,7 @@ LOCKOUT_MINUTES = 15
 # Database setup
 client = MongoClient(os.getenv("MONGO_URI"))
 db = client.kobatela
+uploads_fs = GridFS(db, collection='uploads')
 
 # Collections
 users = db.users
@@ -80,20 +82,37 @@ def allowed_file(filename):
     return '.' in filename and \
            filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
+def in_demo():
+    return bool(session.get('user', {}).get('demo'))
+
 def save_upload(file, folder):
+    if in_demo():
+        flash("File uploads are turned off in the demo account", "info")
+        return None
     ext = file.filename.rsplit('.', 1)[1].lower()
     filename = f"{uuid.uuid4().hex}.{ext}"
-    directory = os.path.join(app.config['UPLOAD_FOLDER'], folder)
-    os.makedirs(directory, exist_ok=True)
-    file.save(os.path.join(directory, filename))
+    uploads_fs.put(file.stream.read(), filename=filename, folder=folder,
+                   content_type=mimetypes.guess_type(filename)[0] or 'application/octet-stream')
     return filename
 
-def delete_upload(folder, filename):
+def find_upload(folder, filename):
+    """The stored file, or None if it isn't there."""
     if not filename:
-        return
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], folder, secure_filename(filename))
-    if os.path.exists(filepath):
-        os.remove(filepath)
+        return None
+    return uploads_fs.find_one({"filename": secure_filename(filename), "folder": folder})
+
+def delete_upload(folder, filename):
+    stored = find_upload(folder, filename)
+    if stored:
+        uploads_fs.delete(stored._id)
+
+def send_upload(stored, as_attachment=False, download_name=None):
+    return send_file(
+        BytesIO(stored.read()),
+        mimetype=stored.content_type or 'application/octet-stream',
+        as_attachment=as_attachment,
+        download_name=download_name or stored.filename,
+    )
 
 def login_required(f):
     @wraps(f)
@@ -107,6 +126,14 @@ def login_required(f):
 @app.errorhandler(InvalidId)
 def invalid_record_id(e):
     flash("Record not found", "error")
+    return redirect(url_for('dashboard'))
+
+@app.errorhandler(RequestEntityTooLarge)
+def file_too_big(e):
+    flash("That file is too big. The limit is 4 MB, try a smaller photo or a compressed PDF.", "error")
+    back = request.referrer
+    if back and urlparse(back).netloc == request.host:
+        return redirect(back)
     return redirect(url_for('dashboard'))
 
 @app.after_request
@@ -320,6 +347,8 @@ class User:
 
     def signout(self):
         session.clear()
+        if request.args.get('next') == 'signup':
+            return redirect(url_for('signup'))
         flash("You have been logged out", "info")
         return redirect(url_for('login'))
 
@@ -329,7 +358,8 @@ def session_user(user):
     return {
         "_id": str(user['_id']),
         "name": user.get('name', ""),
-        "avatar_url": user.get('avatar_url', "")
+        "avatar_url": user.get('avatar_url', ""),
+        "demo": bool(user.get('is_demo'))
     }
 
 ##################################################################################################################################################################################################################################
@@ -353,7 +383,11 @@ def datetimeformat(value, format='%Y-%m-%d %H:%M'):
 def home():
     if 'logged_in' in session:
         return redirect(url_for('dashboard'))
-    return render_template('login.html')
+    return render_template('public/home.html')
+
+@app.route('/about')
+def about():
+    return render_template('public/about.html')
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -375,10 +409,51 @@ def signup():
     
     return render_template('signup.html')
 
+@app.route('/demo', methods=['POST'])
+def demo():
+    demo_user = users.find_one({"email": DEMO_EMAIL, "is_demo": True})
+    if not demo_user:
+        flash("The demo account isn't set up yet", "error")
+        return redirect(url_for('home'))
+    user_manager.start_session(demo_user)
+    flash("You're in the demo account. Everything here is made up, so click around as much as you like.", "info")
+    return redirect(url_for('dashboard'))
+
 @app.route('/logout')
 @login_required
 def logout():
     return user_manager.signout()
+
+def welcome_steps(user):
+    """The getting started guide on the dashboard. Each step ticks itself off."""
+    uid = user['_id']
+    notes = col_emergency_notes.find_one({"user_id": uid}) or {}
+
+    def has(collection, query=None):
+        return collection.find_one({"user_id": uid, **(query or {})}) is not None
+
+    return [
+        {"title": "Start here: fill in your profile",
+         "text": "Add your age, gender and weight so your health summary is complete.",
+         "icon": "fa-user", "url": url_for('profile'), "action": "Open profile",
+         "done": bool(user.get('age') and user.get('gender'))},
+        {"title": "Add your emergency info",
+         "text": "Blood type, allergies and who to call. It's the first thing a clinic needs.",
+         "icon": "fa-exclamation-triangle", "url": url_for('emergency_notes'), "action": "Add emergency info",
+         "done": bool(notes.get('blood_type') or notes.get('allergies') or notes.get('emergency_contacts'))},
+        {"title": "Write down your medical history",
+         "text": "Past illnesses, allergies, surgeries and hospital stays, while you still remember them.",
+         "icon": "fa-notes-medical", "url": url_for('medical_history_create'), "action": "Add an entry",
+         "done": has(col_medical_history)},
+        {"title": "Add your medicines and vaccines",
+         "text": "Then set reminders so you don't miss a dose or a booster.",
+         "icon": "fa-pills", "url": url_for('medications_create'), "action": "Add a medication",
+         "done": has(col_medications) or has(col_vaccines)},
+        {"title": "Invite someone to your care circle",
+         "text": "A partner, relative or health worker can check in on you from any phone.",
+         "icon": "fa-users", "url": url_for('care_circle'), "action": "Open care circle",
+         "done": col_care_circle.find_one({"owner_id": uid, "status": {"$ne": "revoked"}}) is not None},
+    ]
 
 # Dashboard Routes
 @app.route('/dashboard')
@@ -401,14 +476,39 @@ def dashboard():
         {"user_id": ObjectId(user_id)},
         sort=[("date", -1)]
     )
+
+    user = UserService.get_by_id(user_id)
+    hidden = session.get('guide_hidden') if in_demo() else user.get('guide_hidden')
+    steps = welcome_steps(user)
+    guide = steps if not hidden and not all(step['done'] for step in steps) else None
     
     return render_template('dashboard.html',
+        guide=guide,
         med_count=med_count,
         reminders=upcoming_reminders,
         next_vaccine=next_vaccine,
         recent_lab=recent_lab,
         current_date=datetime.now().strftime('%B %d, %Y')
     )
+
+@app.route('/welcome-guide/hide', methods=['POST'])
+@login_required
+def hide_welcome_guide():
+    # the demo is shared, so only hide it for this visitor
+    if in_demo():
+        session['guide_hidden'] = True
+    else:
+        UserService.update(session['user']['_id'], {"guide_hidden": True})
+    flash("Guide hidden. You can bring it back from your profile.", "info")
+    return redirect(url_for('dashboard'))
+
+@app.route('/welcome-guide/show', methods=['POST'])
+@login_required
+def show_welcome_guide():
+    session.pop('guide_hidden', None)
+    if not in_demo():
+        UserService.update(session['user']['_id'], {"guide_hidden": False})
+    return redirect(url_for('dashboard'))
 
 # Profile Routes
 @app.route('/profile', methods=['GET', 'POST'])
@@ -418,6 +518,9 @@ def profile():
     user = UserService.get_by_id(user_id)
     
     if request.method == 'POST':
+        if in_demo():
+            flash("The demo profile can't be changed. Create your own account to try this.", "info")
+            return redirect(url_for('profile'))
         updates = {}
 
         if 'name' in request.form:
@@ -474,11 +577,11 @@ def avatar():
     user = UserService.get_by_id(session['user']['_id'])
     filename = user.get('avatar') if user else None
     if not filename:
-        return redirect(url_for('static', filename='images/default-avatar.png'))
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'avatars', secure_filename(filename))
-    if not os.path.exists(filepath):
-        return redirect(url_for('static', filename='images/default-avatar.png'))
-    return send_file(filepath)
+        return redirect(url_for('static', filename='images/default-avatar.svg'))
+    stored = find_upload('avatars', secure_filename(filename))
+    if not stored:
+        return redirect(url_for('static', filename='images/default-avatar.svg'))
+    return send_upload(stored)
 
 # Medical History Routes
 @app.route('/medical-history')
@@ -656,19 +759,19 @@ def view_medical_history_attachment(entry_id):
         flash('File not found', 'error')
         return redirect(url_for('medical_history_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', entry['filename'])
+    stored = find_upload('medical_history', entry['filename'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('medical_history_list'))
     
     file_ext = entry['filename'].split('.')[-1].lower()
     
     if file_ext in ['png', 'jpg', 'jpeg', 'pdf']:
-        return send_file(filepath)
+        return send_upload(stored)
     else:
-        return send_file(
-            filepath,
+        return send_upload(
+            stored,
             as_attachment=True,
             download_name=os.path.basename(entry['filename'])
         )
@@ -1564,14 +1667,14 @@ def download_medical_history_attachment(entry_id):
         flash('File not found', 'error')
         return redirect(url_for('medical_history_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medical_history', entry['filename'])
+    stored = find_upload('medical_history', entry['filename'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('medical_history_list'))
     
-    return send_file(
-        filepath,
+    return send_upload(
+        stored,
         as_attachment=True,
         download_name=os.path.basename(entry['filename'])
     )
@@ -1586,14 +1689,14 @@ def download_lab_report(report_id):
         flash('Report not found', 'error')
         return redirect(url_for('lab_reports_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports', report['filename'])
+    stored = find_upload('lab_reports', report['filename'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('Report file no longer available', 'error')
         return redirect(url_for('lab_reports_list'))
     
-    return send_file(
-        filepath,
+    return send_upload(
+        stored,
         as_attachment=True,
         download_name=f"lab_report_{report['name']}_{report['date'].strftime('%Y%m%d') if report.get('date') else 'nodate'}.{report['filename'].split('.')[-1]}"
     )
@@ -1608,14 +1711,14 @@ def download_vaccine_attachment(vaccine_id):
         flash('File not found', 'error')
         return redirect(url_for('vaccines_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'vaccines', vaccine['attachment'])
+    stored = find_upload('vaccines', vaccine['attachment'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('vaccines_list'))
     
-    return send_file(
-        filepath,
+    return send_upload(
+        stored,
         as_attachment=True,
         download_name=os.path.basename(vaccine['attachment'])
     )
@@ -1630,13 +1733,13 @@ def view_vaccine_attachment(vaccine_id):
         flash('File not found', 'error')
         return redirect(url_for('vaccines_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'vaccines', vaccine['attachment'])
+    stored = find_upload('vaccines', vaccine['attachment'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('vaccines_list'))
     
-    return send_file(filepath)
+    return send_upload(stored)
 
 @app.route('/view/lab-report/<report_id>')
 @login_required
@@ -1648,19 +1751,19 @@ def view_lab_report_attachment(report_id):
         flash('File not found', 'error')
         return redirect(url_for('lab_reports_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'lab_reports', report['filename'])
+    stored = find_upload('lab_reports', report['filename'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('lab_reports_list'))
     
     file_ext = report['filename'].split('.')[-1].lower()
     
     if file_ext in ['png', 'jpg', 'jpeg', 'pdf']:
-        return send_file(filepath)
+        return send_upload(stored)
     else:
-        return send_file(
-            filepath,
+        return send_upload(
+            stored,
             as_attachment=True,
             download_name=os.path.basename(report['filename'])
         )
@@ -1675,14 +1778,14 @@ def download_medication_attachment(med_id):
         flash('File not found', 'error')
         return redirect(url_for('medications_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medications', medication['attachment'])
+    stored = find_upload('medications', medication['attachment'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('medications_list'))
     
-    return send_file(
-        filepath,
+    return send_upload(
+        stored,
         as_attachment=True,
         download_name=os.path.basename(medication['attachment'])
     )
@@ -1697,18 +1800,18 @@ def view_medication_attachment(med_id):
         flash('File not found', 'error')
         return redirect(url_for('medications_list'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'medications', medication['attachment'])
+    stored = find_upload('medications', medication['attachment'])
     
-    if not os.path.exists(filepath):
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('medications_list'))
     file_ext = medication['attachment'].split('.')[-1].lower()
     
     if file_ext in ['png', 'jpg', 'jpeg', 'pdf']:
-        return send_file(filepath)
+        return send_upload(stored)
     else:
-        return send_file(
-            filepath,
+        return send_upload(
+            stored,
             as_attachment=True,
             download_name=os.path.basename(medication['attachment'])
         )
@@ -1770,7 +1873,9 @@ def emergency_notes():
         if 'files' in request.files:
             for file in request.files.getlist('files'):
                 if file and allowed_file(file.filename):
-                    files.append(save_upload(file, 'emergency'))
+                    saved = save_upload(file, 'emergency')
+                    if saved:
+                        files.append(saved)
         
         EmergencyNotesService.create_or_update(user_id, request.form, files)
         flash('Emergency information updated successfully', 'success')
@@ -1786,11 +1891,11 @@ def view_emergency_file(filename):
         flash('File not found', 'error')
         return redirect(url_for('emergency_notes'))
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], 'emergency', secure_filename(filename))
-    if not os.path.exists(filepath):
+    stored = find_upload('emergency', secure_filename(filename))
+    if not stored:
         flash('File no longer available', 'error')
         return redirect(url_for('emergency_notes'))
-    return send_file(filepath)
+    return send_upload(stored)
 
 @app.route('/export/emergency-info')
 @login_required
@@ -1968,6 +2073,10 @@ def care_circle_add():
         sections,
         bool(request.form.get('nudges'))
     )
+    if in_demo():
+        flash(f'This is the demo account, so no SMS was sent. {name} would get the code {code}', 'success')
+        return redirect(url_for('care_circle'))
+
     owner = UserService.get_by_id(user_id)
     send_sms(phone, f"{first_name(owner)} added you to their Kobatela care circle. "
                     f"Dial {USSD_CODE}, choose 1 and enter code {code}. The code expires in {INVITE_DAYS} days.")
@@ -2150,7 +2259,7 @@ def send_nudges():
 
     for owner_id, members in by_owner.items():
         owner = UserService.get_by_id(owner_id)
-        if not owner:
+        if not owner or owner.get('is_demo'):
             continue
 
         due = []
@@ -2181,6 +2290,122 @@ def send_nudges():
 @app.cli.command('send-nudges')
 def send_nudges_command():
     click.echo(f"Sent {send_nudges()} nudges")
+
+# Demo account
+DEMO_EMAIL = os.getenv('DEMO_EMAIL', 'demo@kobatela.app')
+
+def seed_demo():
+    """Create the demo user, or wipe it, and fill it with made-up records."""
+    today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def day(offset):
+        return today + timedelta(days=offset)
+
+    profile = {
+        "name": "Amani Mukendi",
+        "email": DEMO_EMAIL,
+        # nobody logs in with this, the demo button starts the session
+        "password": pbkdf2_sha256.hash(secrets.token_urlsafe(32)),
+        "age": 31,
+        "gender": "female",
+        "weight": 64.0,
+        "avatar": None,
+        "avatar_url": "",
+        "role": "user",
+        "is_demo": True,
+        "updated_at": datetime.utcnow(),
+    }
+    demo = users.find_one({"email": DEMO_EMAIL})
+    if demo:
+        user_id = demo['_id']
+        users.update_one({"_id": user_id}, {"$set": profile})
+    else:
+        user_id = ObjectId()
+        users.insert_one({"_id": user_id, "created_at": datetime.utcnow(), **profile})
+
+    for collection in (col_medical_history, col_medications, col_vaccines,
+                       col_lab_reports, col_emergency_notes, col_reminders):
+        collection.delete_many({"user_id": user_id})
+    col_care_circle.delete_many({"owner_id": user_id})
+    col_access_log.delete_many({"owner_id": user_id})
+
+    def records(items):
+        now = datetime.utcnow()
+        return [{"user_id": user_id, "created_at": now, **item} for item in items]
+
+    col_medical_history.insert_many(records([
+        {"type": "allergy", "details": "Penicillin", "date": day(-2900),
+         "notes": "Rash after a course of amoxicillin as a teenager.", "filename": None},
+        {"type": "hospitalization", "details": "Typhoid fever", "date": day(-1500),
+         "notes": "Five days in hospital, treated with antibiotics. Full recovery.", "filename": None},
+        {"type": "condition", "details": "Malaria (uncomplicated)", "date": day(-420),
+         "notes": "Positive rapid test at the health centre, three days of treatment.", "filename": None},
+        {"type": "condition", "details": "High blood pressure", "date": day(-200),
+         "notes": "Found at a routine check. Follow-up every three months.", "filename": None},
+    ]))
+    col_medications.insert_many(records([
+        {"name": "Amlodipine", "dosage": "5 mg", "frequency": "daily", "times": ["08:00"],
+         "notes": "For blood pressure.", "attachment": None},
+        {"name": "Paracetamol", "dosage": "500 mg", "frequency": "as needed", "times": [],
+         "notes": "For headaches, no more than 4 doses a day.", "attachment": None},
+    ]))
+    col_vaccines.insert_many(records([
+        {"name": "Tetanus (Td)", "date": day(-3640), "booster_due": day(12), "attachment": None},
+        {"name": "Yellow fever", "date": day(-2200), "booster_due": None, "attachment": None},
+        {"name": "COVID-19", "date": day(-1100), "booster_due": None, "attachment": None},
+    ]))
+    col_lab_reports.insert_many(records([
+        {"name": "Full blood count", "test_type": "Blood test", "date": day(-60),
+         "notes": "Haemoglobin a little low, advised iron-rich food.", "filename": None},
+        {"name": "Malaria rapid test", "test_type": "Rapid diagnostic test", "date": day(-420),
+         "notes": "Positive.", "filename": None},
+    ]))
+    col_emergency_notes.insert_one({
+        "user_id": user_id,
+        "blood_type": "O+",
+        "allergies": "Penicillin",
+        "medical_conditions": "High blood pressure, takes amlodipine daily",
+        "emergency_contacts": "Grace Mukendi (sister) +243 81 000 0000",
+        "files": [],
+        "created_at": datetime.utcnow(),
+        "updated_at": datetime.utcnow(),
+    })
+    col_reminders.insert_many(records([
+        {"type": "general", "item_id": None, "title": "Blood pressure check", "due_date": day(3),
+         "notes": "Health centre, bring the blood pressure log."},
+        {"type": "medication", "item_id": None, "title": "Refill amlodipine", "due_date": day(6),
+         "notes": ""},
+        {"type": "vaccine", "item_id": None, "title": "Tetanus booster", "due_date": day(12),
+         "notes": ""},
+    ]))
+    return user_id
+
+@app.cli.command('seed-demo')
+def seed_demo_command():
+    seed_demo()
+    click.echo(f"Demo account ready ({DEMO_EMAIL})")
+
+# Scheduled jobs. Vercel can't run the flask commands above, so its cron calls these
+# instead. They only work when CRON_SECRET is set and sent as a bearer token, which
+# is what Vercel does for you.
+def cron_allowed():
+    secret = os.getenv('CRON_SECRET')
+    if not secret:
+        abort(404)
+    sent = request.headers.get('Authorization', '')
+    if not hmac.compare_digest(sent.encode(), f"Bearer {secret}".encode()):
+        abort(401)
+
+@app.route('/api/cron/nudges')
+def cron_nudges():
+    cron_allowed()
+    return jsonify(nudges_sent=send_nudges())
+
+@app.route('/api/cron/reset-demo')
+def cron_reset_demo():
+    cron_allowed()
+    seed_demo()
+    return jsonify(demo="reset")
 
 
 if __name__ == '__main__':
