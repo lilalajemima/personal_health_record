@@ -383,11 +383,11 @@ def datetimeformat(value, format='%Y-%m-%d %H:%M'):
 def home():
     if 'logged_in' in session:
         return redirect(url_for('dashboard'))
-    return render_template('public/home.html')
+    return render_template('site/home.html')
 
 @app.route('/about')
 def about():
-    return render_template('public/about.html')
+    return render_template('site/about.html')
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():

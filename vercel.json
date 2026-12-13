@@ -1,5 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "app.py": {
+      "includeFiles": "templates/**"
+    }
+  },
   "crons": [
     { "path": "/api/cron/nudges", "schedule": "0 7 * * *" },
     { "path": "/api/cron/reset-demo", "schedule": "0 1 * * *" }
